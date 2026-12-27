@@ -1,0 +1,6 @@
+{
+  "name": "Potong & Jahit Monster",
+  "description": "Game puzzle balok monster kayu lucu dengan mekanisme pemotongan gunting, percikan darah warna-warni, jahit daur ulang ala Frankenstein, dan level prosedural.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
