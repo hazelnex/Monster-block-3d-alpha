@@ -13,6 +13,21 @@ export type MonsterColorId =
   | 'pink'
   | 'lime';
 
+export type MonsterThemeId =
+  | 'plain'
+  | 'jelly'
+  | 'earth'
+  | 'strawberry'
+  | 'ocean'
+  | 'cat'
+  | 'dessert'
+  | 'dog'
+  | 'fruit'
+  | 'animal';
+
+export type CutToolId = 'scissors' | 'knife';
+export type CutTechnique = 'snip' | 'slice' | 'chop';
+
 export interface Cell {
   x: number;
   y: number;
@@ -46,6 +61,10 @@ export interface MonsterBlock {
   cellColors: MonsterColorId[];
   /** Primary display color (majority or first cell) */
   primaryColor: MonsterColorId;
+  /** Decorative monster theme (earth, strawberry, ocean, cat, dessert, dog, fruit, animal, jelly, plain) */
+  theme?: MonsterThemeId;
+  /** Optional sub-variant index for extra visual variety */
+  variant?: number;
   /** Grid coordinates if placed inside the board; null when resting in tabletop tray */
   boardX: number | null;
   boardY: number | null;
@@ -205,6 +224,8 @@ export interface LevelDefinition {
   initialBlocks: Array<{
     cells: Cell[];
     cellColors: MonsterColorId[];
+    theme?: MonsterThemeId;
+    variant?: number;
     isFrankenstein?: boolean;
     stitchedEdges?: StitchedEdge[];
     trayIndex: number;
@@ -244,6 +265,8 @@ export interface GameSnapshot {
   canRotate: boolean;
   inCutMode: boolean;
   cutSource: 'overlap' | 'manual' | null;
+  cutTool?: CutToolId;
+  cutTechnique?: CutTechnique;
   cutPreviewIsFrankenstein?: boolean;
   activeBlockCount: number;
   stitchSeamCount: number;

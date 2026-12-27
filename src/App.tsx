@@ -146,6 +146,10 @@ export default function App() {
           cameraTilt={overlay.cameraTilt}
           onToggleCamera={() => engineRef.current?.toggleCameraAngle()}
           onTool={(tool) => engineRef.current?.setTool(tool)}
+          onSelectCutTechnique={(cutTool, technique) =>
+            engineRef.current?.setCutToolAndTechnique(cutTool, technique)
+          }
+          onSpawnBlock={() => engineRef.current?.spawnRandomBlock()}
           onRotate={() => engineRef.current?.rotateSelected()}
           onUndo={() => engineRef.current?.undo()}
           onHint={() => engineRef.current?.triggerHint()}

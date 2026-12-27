@@ -1,6 +1,7 @@
 import { COLOR_ORDER } from './palette';
 import { cellKey, normalizeCells, splitIntoConnectedComponents } from './geometry';
-import { BoardLayout, Cell, LevelDefinition, MonsterColorId } from './types';
+import { pickColorForTheme, THEME_ORDER } from './themes';
+import { BoardLayout, Cell, LevelDefinition, MonsterThemeId } from './types';
 
 /**
  * Deterministic fast PRNG (mulberry32) so every procedural level is reproducible and testable.
@@ -301,6 +302,30 @@ export function generateLevel(level: number, seedOverride?: number): LevelDefini
       trayIndex: initialBlocks.length,
     });
   }
+
+  // Assign diverse, playful monster themes across blocks (with signature theme color locks!)
+  const shuffledThemes: MonsterThemeId[] = [...THEME_ORDER];
+  for (let i = shuffledThemes.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [shuffledThemes[i], shuffledThemes[j]] = [shuffledThemes[j], shuffledThemes[i]];
+  }
+  // Guarantee at least earth, strawberry, cat, or dessert show up on early levels for delight!
+  if (level === 1 && initialBlocks.length >= 4) {
+    shuffledThemes[0] = 'earth';
+    shuffledThemes[1] = 'strawberry';
+    shuffledThemes[2] = 'cat';
+    shuffledThemes[3] = 'dessert';
+    shuffledThemes[4] = 'ocean';
+  }
+  initialBlocks.forEach((b, idx) => {
+    const theme = shuffledThemes[idx % shuffledThemes.length];
+    const lockedColor = pickColorForTheme(theme, rng, b.cellColors[0]);
+    b.theme = theme;
+    b.variant = Math.floor(rng() * 3);
+    if (theme === 'earth' || theme === 'strawberry' || theme === 'ocean') {
+      b.cellColors = b.cells.map(() => lockedColor);
+    }
+  });
 
   // Shuffle tray order so it feels like a playful puzzle tabletop
   const trayOnly = initialBlocks.filter((b) => b.trayIndex >= 0);

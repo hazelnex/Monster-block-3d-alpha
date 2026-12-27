@@ -235,3 +235,77 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(c);
   return tex;
 }
+
+/** Crisp pixel-art Minecraft-style grass top texture */
+export function createMinecraftGrassTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const px = 8; // 8x8 blocky pixels
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const greens = ['#59b541', '#4aa135', '#68c44f', '#52ab3b', '#3f912c', '#74cf5b'];
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      ctx.fillStyle = greens[(x * 5 + y * 11 + x * y) % greens.length];
+      ctx.fillRect(x * px, y * px, px, px);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/** Crisp pixel-art Minecraft-style dirt block texture */
+export function createMinecraftDirtTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const px = 8;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const browns = ['#8a5d3b', '#7a5031', '#9a6a44', '#6d4528', '#a6764f'];
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      ctx.fillStyle = browns[(x * 7 + y * 13 + x) % browns.length];
+      ctx.fillRect(x * px, y * px, px, px);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/** Sweet strawberry seed pattern overlay texture */
+export function createStrawberrySeedTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#e83e54';
+  ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = '#ffe585';
+  for (let r = 0; r < 5; r++) {
+    for (let col = 0; col < 5; col++) {
+      const x = col * 26 + (r % 2) * 13 + 8;
+      const y = r * 26 + 10;
+      ctx.beginPath();
+      ctx.ellipse(x, y, 2.2, 4.2, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}

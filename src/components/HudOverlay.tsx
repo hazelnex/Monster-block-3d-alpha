@@ -4,23 +4,27 @@ import {
   Lightbulb,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   RotateCw,
   Scissors,
   Shuffle,
   Sparkles,
   Undo2,
+  Utensils,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { GameSnapshot, ToolMode } from '../game/types';
+import { CutTechnique, CutToolId, GameSnapshot, ToolMode } from '../game/types';
 
 interface HudOverlayProps {
   snap: GameSnapshot;
   cameraTilt: '3d' | 'top';
   onToggleCamera: () => void;
   onTool: (tool: ToolMode) => void;
+  onSelectCutTechnique: (tool: CutToolId, technique: CutTechnique) => void;
+  onSpawnBlock: () => void;
   onRotate: () => void;
   onUndo: () => void;
   onHint: () => void;
@@ -45,6 +49,8 @@ export function HudOverlay({
   cameraTilt,
   onToggleCamera,
   onTool,
+  onSelectCutTechnique,
+  onSpawnBlock,
   onRotate,
   onUndo,
   onHint,
@@ -221,9 +227,50 @@ export function HudOverlay({
         </div>
       )}
 
-      {/* Unified Bottom Wooden Tool Dock */}
+      {/* Unified Bottom Wooden Tool Dock + Cut Technique Strip */}
       {!snap.inCutMode && (
-        <div className="flex items-end justify-center pb-0.5 pointer-events-auto">
+        <div className="flex flex-col items-center gap-1.5 pb-0.5 pointer-events-auto">
+          {snap.tool === 'cut' && snap.phase === 'playing' && (
+            <div className="cream-card rounded-xl px-1.5 py-1 flex items-center gap-1 shadow-md">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={blurAnd(() => onSelectCutTechnique('scissors', 'snip'))}
+                aria-pressed={snap.cutTool !== 'knife'}
+                className={`tool-btn ${
+                  snap.cutTool !== 'knife' ? 'tool-btn-active' : ''
+                } h-8 px-2.5 rounded-lg flex items-center gap-1 font-display font-bold text-[11px] sm:text-xs cursor-pointer whitespace-nowrap`}
+              >
+                <Scissors className="w-3.5 h-3.5" />
+                <span>Jepit</span>
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={blurAnd(() => onSelectCutTechnique('knife', 'slice'))}
+                aria-pressed={snap.cutTool === 'knife' && snap.cutTechnique === 'slice'}
+                className={`tool-btn ${
+                  snap.cutTool === 'knife' && snap.cutTechnique === 'slice' ? 'tool-btn-active' : ''
+                } h-8 px-2.5 rounded-lg flex items-center gap-1 font-display font-bold text-[11px] sm:text-xs cursor-pointer whitespace-nowrap`}
+              >
+                <Utensils className="w-3.5 h-3.5" />
+                <span>Iris</span>
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={blurAnd(() => onSelectCutTechnique('knife', 'chop'))}
+                aria-pressed={snap.cutTool === 'knife' && snap.cutTechnique === 'chop'}
+                className={`tool-btn ${
+                  snap.cutTool === 'knife' && snap.cutTechnique === 'chop' ? 'tool-btn-active' : ''
+                } h-8 px-2.5 rounded-lg flex items-center gap-1 font-display font-bold text-[11px] sm:text-xs cursor-pointer whitespace-nowrap`}
+              >
+                <Utensils className="w-3.5 h-3.5" />
+                <span>Tebas</span>
+              </button>
+            </div>
+          )}
+
           <div className="wood-panel rounded-2xl p-1 sm:p-2 flex items-center gap-1 sm:gap-2 max-w-full">
             <button
               type="button"
@@ -231,10 +278,10 @@ export function HudOverlay({
               onClick={blurAnd(() => onTool('move'))}
               aria-pressed={snap.tool === 'move'}
               title="Pindah Balok (V)"
-              className={`tool-btn ${snap.tool === 'move' ? 'tool-btn-active' : ''} h-10 sm:h-11 px-2.5 sm:px-4 rounded-xl flex items-center gap-1 sm:gap-1.5 font-display font-bold text-xs sm:text-base cursor-pointer whitespace-nowrap`}
+              className={`tool-btn ${snap.tool === 'move' ? 'tool-btn-active' : ''} h-10 sm:h-11 px-2 sm:px-4 rounded-xl flex items-center gap-1 sm:gap-1.5 font-display font-bold text-xs sm:text-base cursor-pointer whitespace-nowrap`}
             >
               <Hand className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-              <span>Pindah</span>
+              <span className="hidden sm:inline">Pindah</span>
             </button>
 
             <button
@@ -242,11 +289,11 @@ export function HudOverlay({
               tabIndex={-1}
               onClick={blurAnd(() => onTool('cut'))}
               aria-pressed={snap.tool === 'cut'}
-              title="Potong Balok (C)"
-              className={`tool-btn ${snap.tool === 'cut' ? 'tool-btn-active' : ''} h-10 sm:h-11 px-2.5 sm:px-4 rounded-xl flex items-center gap-1 sm:gap-1.5 font-display font-bold text-xs sm:text-base cursor-pointer whitespace-nowrap`}
+              title="Potong Balok dengan Gunting / Pisau (C)"
+              className={`tool-btn ${snap.tool === 'cut' ? 'tool-btn-active' : ''} h-10 sm:h-11 px-2 sm:px-4 rounded-xl flex items-center gap-1 sm:gap-1.5 font-display font-bold text-xs sm:text-base cursor-pointer whitespace-nowrap`}
             >
               <Scissors className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-              <span>Gunting</span>
+              <span>Potong</span>
             </button>
 
             <button
@@ -255,7 +302,7 @@ export function HudOverlay({
               onClick={blurAnd(() => onTool('stitch'))}
               aria-pressed={snap.tool === 'stitch'}
               title="Jahit & Daur Ulang Frankenstein (S)"
-              className={`tool-btn ${snap.tool === 'stitch' ? 'tool-btn-active' : ''} h-10 sm:h-11 px-2.5 sm:px-4 rounded-xl flex items-center gap-1 sm:gap-1.5 font-display font-bold text-xs sm:text-base cursor-pointer whitespace-nowrap relative`}
+              className={`tool-btn ${snap.tool === 'stitch' ? 'tool-btn-active' : ''} h-10 sm:h-11 px-2 sm:px-4 rounded-xl flex items-center gap-1 sm:gap-1.5 font-display font-bold text-xs sm:text-base cursor-pointer whitespace-nowrap relative`}
             >
               <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
               <span>Jahit</span>
@@ -267,6 +314,18 @@ export function HudOverlay({
             </button>
 
             <div className="w-[1.5px] h-6 sm:h-7 bg-[#8a5a2b]/35 mx-0.5 shrink-0" aria-hidden="true" />
+
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={blurAnd(onSpawnBlock)}
+              aria-label="Tambah Balok Slime Acak"
+              title="Tambah Monster Slime Acak"
+              className="tool-btn h-10 w-10 sm:h-11 sm:w-auto sm:px-3.5 rounded-xl flex items-center justify-center gap-1.5 font-display font-bold text-sm cursor-pointer whitespace-nowrap shrink-0 bg-[#dff7e6]"
+            >
+              <Plus className="w-4 h-4 sm:w-5 sm:h-5 text-[#1b6634]" />
+              <span className="hidden sm:inline text-[#1b6634]">Tambah</span>
+            </button>
 
             <button
               type="button"

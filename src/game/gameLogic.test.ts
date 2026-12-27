@@ -149,3 +149,30 @@ test('scoring bonus rewards Frankenstein recycling and tracks best score', () =>
   assert.deepEqual(calculateBestScore(500, 300), { best: 500, isNewBest: true });
   assert.deepEqual(calculateBestScore(200, 300), { best: 300, isNewBest: false });
 });
+
+import { createRandomMonsterBlock, pickColorForTheme } from './themes';
+import { createRng } from './levelGen';
+
+test('theme color locks enforce signature colors for earth, strawberry, and ocean', () => {
+  const rng = createRng(42);
+  for (let i = 0; i < 12; i++) {
+    assert.equal(pickColorForTheme('earth', rng, 'purple'), 'emerald');
+    assert.ok(['coral', 'pink'].includes(pickColorForTheme('strawberry', rng, 'yellow')));
+    assert.ok(['sky', 'mint'].includes(pickColorForTheme('ocean', rng, 'orange')));
+  }
+});
+
+test('createRandomMonsterBlock spawns valid connected 1..4 cell themed blocks', () => {
+  const rng = createRng(12345);
+  const seenThemes = new Set<string>();
+  for (let i = 0; i < 30; i++) {
+    const blk = createRandomMonsterBlock(`rand_${i}`, rng);
+    assert.ok(blk.cells.length >= 1 && blk.cells.length <= 4);
+    assert.equal(blk.cells.length, blk.cellColors.length);
+    assert.ok(blk.theme);
+    seenThemes.add(blk.theme!);
+    assert.equal(blk.boardX, null);
+    assert.equal(blk.boardY, null);
+  }
+  assert.ok(seenThemes.size >= 5);
+});

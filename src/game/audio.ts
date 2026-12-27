@@ -242,6 +242,77 @@ export class SoundEffects {
     }
   }
 
+  /** Crisp metallic scissor snip tick while animating */
+  public playScissorSnipTick(): void {
+    const ctx = this.ready();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    this.wetSquelch(ctx, now, 0.06, 3800, 1600, 4.5, 0.24);
+    this.bubblePop(ctx, now + 0.015, 760, 0.055);
+  }
+
+  /** Sleek metallic knife slice gliding through glossy jelly slime */
+  public playKnifeSlice(): void {
+    const ctx = this.ready();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Metallic shimmer zing
+    const zing = ctx.createOscillator();
+    const zGain = ctx.createGain();
+    zing.type = 'triangle';
+    zing.frequency.setValueAtTime(1450, now);
+    zing.frequency.exponentialRampToValueAtTime(620, now + 0.16);
+    zGain.gain.setValueAtTime(0.001, now);
+    zGain.gain.linearRampToValueAtTime(0.09, now + 0.02);
+    zGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    zing.connect(zGain);
+    zGain.connect(ctx.destination);
+    zing.start(now);
+    zing.stop(now + 0.2);
+
+    // Smooth wet slime parting
+    this.wetSquelch(ctx, now + 0.01, 0.24, 1500, 260, 5.8, 0.44);
+    for (let i = 0; i < 6; i++) {
+      this.bubblePop(ctx, now + 0.04 + i * 0.032, 360 + i * 95, 0.095 - i * 0.01);
+    }
+  }
+
+  /** Punchy heavy knife chop thwack + viscous slime burst */
+  public playKnifeChop(): void {
+    const ctx = this.ready();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Wooden board thwack
+    const thud = ctx.createOscillator();
+    const tGain = ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(240, now);
+    thud.frequency.exponentialRampToValueAtTime(52, now + 0.11);
+    tGain.gain.setValueAtTime(0.001, now);
+    tGain.gain.linearRampToValueAtTime(0.32, now + 0.006);
+    tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    thud.connect(tGain);
+    tGain.connect(ctx.destination);
+    thud.start(now);
+    thud.stop(now + 0.14);
+
+    this.wetSquelch(ctx, now, 0.18, 2200, 240, 4.2, 0.5);
+    for (let i = 0; i < 8; i++) {
+      this.bubblePop(ctx, now + 0.02 + i * 0.025, 290 + (7 - i) * 85, 0.115 - i * 0.01);
+    }
+  }
+
+  /** Playful glossy pop when spawning a new random slime monster */
+  public playSpawnBlock(): void {
+    const ctx = this.ready();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    this.bubblePop(ctx, now, 340, 0.14);
+    this.bubblePop(ctx, now + 0.06, 560, 0.12);
+    this.bubblePop(ctx, now + 0.12, 820, 0.1);
+    this.wetSquelch(ctx, now + 0.02, 0.14, 420, 1280, 4.8, 0.24);
+  }
+
   /** Bouncy wet thread-pull ASMR zip when sewing slime seams */
   public playStitchZip(): void {
     const ctx = this.ready();

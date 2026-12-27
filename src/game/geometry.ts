@@ -107,6 +107,8 @@ export function rotateBlockCW(block: MonsterBlock): MonsterBlock {
     cellColors: norm.cellColors,
     stitchedEdges: norm.stitchedEdges,
     primaryColor: computePrimaryColor(norm.cellColors),
+    theme: block.theme,
+    variant: block.variant,
     isFrankenstein: isMultiColor(norm.cellColors),
   };
 }
@@ -434,6 +436,8 @@ export function mergeBlocks(
     cells: norm.cells,
     cellColors: norm.cellColors,
     primaryColor: computePrimaryColor(norm.cellColors),
+    theme: blockA.theme ?? blockB.theme,
+    variant: blockA.variant ?? blockB.variant,
     boardX: blockA.boardX !== null ? blockA.boardX + norm.shiftX : null,
     boardY: blockA.boardY !== null ? blockA.boardY + norm.shiftY : null,
     worldX: blockA.worldX,
