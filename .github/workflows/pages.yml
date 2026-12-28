@@ -23,7 +23,7 @@ jobs:
         with:
           node-version: 22
       - run: npm install --legacy-peer-deps --no-audit --no-fund
-      - run: npm run build -- --base=/Monster-block/
+      - run: npm run build -- --base=/Monster-block-3d-alpha/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
