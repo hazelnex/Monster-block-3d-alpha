@@ -2,7 +2,7 @@
  * Procedural Web Audio ASMR Slime Sound Synthesizer + real screaming audio clip
  * loaded from /assets/aistudio/teriakan_f571e58b.mp3 that fades smoothly when cutting ends.
  */
-const SCREAM_AUDIO_URL = '/assets/aistudio/teriakan_f571e58b.mp3';
+const SCREAM_AUDIO_URL = import.meta.env.BASE_URL + 'assets/aistudio/teriakan_f571e58b.mp3';
 
 export class SoundEffects {
   private ctx: AudioContext | null = null;
