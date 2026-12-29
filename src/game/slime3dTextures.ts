@@ -309,3 +309,175 @@ export function createStrawberrySeedTexture(): THREE.CanvasTexture {
   tex.wrapT = THREE.RepeatWrapping;
   return tex;
 }
+
+/**
+ * Marbled meat/flesh cross-section texture inspired by glossy cut toy blocks:
+ * Pale creamy-pink outer fat rind surrounding a deep crimson raw-meat interior
+ * with organic lighter muscle fibers, pale fat marbling veins, and wet sheen.
+ */
+export function createMeatCrossSectionTextures(maxAnisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const w = 256;
+  const h = 160;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  const bc = document.createElement('canvas');
+  bc.width = w;
+  bc.height = h;
+  const bctx = bc.getContext('2d')!;
+
+  // Deterministic PRNG for crisp repeatable marbling
+  let seed = 4219;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  // 1. Creamy white/pale-pink outer fat rind border
+  ctx.fillStyle = '#f8e6e2';
+  ctx.fillRect(0, 0, w, h);
+  bctx.fillStyle = '#8b8b8b';
+  bctx.fillRect(0, 0, w, h);
+
+  // Subtle pinkish rim cushion just inside the outer edge
+  const rindGrad = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.28, w / 2, h / 2, w * 0.56);
+  rindGrad.addColorStop(0, '#ffd0d4');
+  rindGrad.addColorStop(0.76, '#f6dcd8');
+  rindGrad.addColorStop(1, '#efd0cc');
+  ctx.fillStyle = rindGrad;
+  ctx.fillRect(8, 8, w - 16, h - 16);
+
+  // 2. Organic wavy deep-crimson meat core inside the fat rind
+  const drawMeatCore = (target: CanvasRenderingContext2D, pad: number, fill: string | CanvasGradient) => {
+    target.beginPath();
+    const steps = 40;
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const wobble = 1 + Math.sin(a * 5 + 0.4) * 0.05 + Math.cos(a * 7 - 0.9) * 0.035;
+      const rx = (w * 0.42 - pad) * wobble;
+      const ry = (h * 0.37 - pad * 0.65) * wobble;
+      const px = w / 2 + Math.cos(a) * rx;
+      const py = h / 2 + Math.sin(a) * ry;
+      if (i === 0) target.moveTo(px, py);
+      else target.lineTo(px, py);
+    }
+    target.closePath();
+    target.fillStyle = fill;
+    target.fill();
+  };
+
+  // Soft transition pink fascia ring
+  drawMeatCore(ctx, -4, '#e57b84');
+  drawMeatCore(bctx, -4, '#9a9a9a');
+
+  // Rich marbled crimson steak interior gradient
+  const meatGrad = ctx.createRadialGradient(w * 0.46, h * 0.44, 10, w / 2, h / 2, w * 0.44);
+  meatGrad.addColorStop(0, '#c82b3a');
+  meatGrad.addColorStop(0.52, '#ad1e2c');
+  meatGrad.addColorStop(0.84, '#8d1623');
+  meatGrad.addColorStop(1, '#6f111c');
+  ctx.save();
+  drawMeatCore(ctx, 4, meatGrad);
+  ctx.clip();
+
+  bctx.save();
+  drawMeatCore(bctx, 4, '#6e6e6e');
+  bctx.clip();
+
+  // 3. Organic muscle fiber striations (soft diagonal curving ribbons)
+  for (let i = 0; i < 42; i++) {
+    const sy = rand() * h;
+    const amp = 4 + rand() * 8;
+    const tone = rand();
+    ctx.strokeStyle =
+      tone < 0.45
+        ? 'rgba(110, 14, 24, 0.32)'
+        : tone < 0.8
+        ? 'rgba(232, 92, 104, 0.28)'
+        : 'rgba(255, 224, 224, 0.25)';
+    ctx.lineWidth = 1.5 + rand() * 3.2;
+    ctx.beginPath();
+    ctx.moveTo(0, sy);
+    ctx.bezierCurveTo(w * 0.33, sy + amp, w * 0.66, sy - amp, w, sy + (rand() - 0.5) * 14);
+    ctx.stroke();
+
+    bctx.strokeStyle = tone < 0.5 ? '#545454' : '#8d8d8d';
+    bctx.lineWidth = 2 + rand() * 2;
+    bctx.beginPath();
+    bctx.moveTo(0, sy);
+    bctx.bezierCurveTo(w * 0.33, sy + amp, w * 0.66, sy - amp, w, sy);
+    bctx.stroke();
+  }
+
+  // 4. Delicate pale marbling fat veins cutting across the red flesh
+  for (let i = 0; i < 16; i++) {
+    const sx = rand() * w;
+    const sy = rand() * h;
+    const len = 18 + rand() * 48;
+    const ang = rand() * Math.PI;
+    ctx.strokeStyle = 'rgba(255, 236, 232, 0.72)';
+    ctx.lineWidth = 1.2 + rand() * 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.quadraticCurveTo(
+      sx + Math.cos(ang + 0.3) * len * 0.5,
+      sy + Math.sin(ang + 0.3) * len * 0.5,
+      sx + Math.cos(ang) * len,
+      sy + Math.sin(ang) * len
+    );
+    ctx.stroke();
+
+    bctx.strokeStyle = '#c4c4c4';
+    bctx.lineWidth = 2.2;
+    bctx.beginPath();
+    bctx.moveTo(sx, sy);
+    bctx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+    bctx.stroke();
+  }
+
+  // 5. Creamy speckles / marbled droplets for unmistakable meaty texture
+  for (let i = 0; i < 55; i++) {
+    const fx = rand() * w;
+    const fy = rand() * h;
+    const rx = 1.6 + rand() * 4.5;
+    const ry = 1.2 + rand() * 2.8;
+    ctx.fillStyle = rand() < 0.7 ? 'rgba(255, 238, 235, 0.68)' : 'rgba(250, 175, 180, 0.45)';
+    ctx.beginPath();
+    ctx.ellipse(fx, fy, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 6. Central cute subtle meaty bone-marrow/cartilage highlight oval (like stylized cartoon meat slice!)
+  ctx.fillStyle = 'rgba(255, 240, 238, 0.24)';
+  ctx.beginPath();
+  ctx.ellipse(w * 0.44, h * 0.42, w * 0.14, h * 0.1, -0.18, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+  bctx.restore();
+
+  // Soft translucent rim fade so the meat texture integrates organically with the block edge
+  const edgeGrad = ctx.createLinearGradient(0, 0, 0, h);
+  edgeGrad.addColorStop(0, 'rgba(255, 240, 236, 0.28)');
+  edgeGrad.addColorStop(0.12, 'rgba(255, 240, 236, 0)');
+  edgeGrad.addColorStop(0.88, 'rgba(130, 30, 42, 0)');
+  edgeGrad.addColorStop(1, 'rgba(110, 20, 30, 0.24)');
+  ctx.fillStyle = edgeGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = maxAnisotropy;
+
+  const bumpMap = new THREE.CanvasTexture(bc);
+  bumpMap.anisotropy = maxAnisotropy;
+
+  return { map, bumpMap };
+}
+

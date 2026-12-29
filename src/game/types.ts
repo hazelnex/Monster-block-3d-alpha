@@ -14,6 +14,7 @@ export type MonsterColorId =
   | 'lime';
 
 export type MonsterThemeId =
+  // Original 10
   | 'plain'
   | 'jelly'
   | 'earth'
@@ -23,10 +24,55 @@ export type MonsterThemeId =
   | 'dessert'
   | 'dog'
   | 'fruit'
-  | 'animal';
+  | 'animal'
+  // 15 Meme & Pop Culture
+  | 'stone'
+  | 'tung_sahur'
+  | 'cat_head'
+  | 'baby_head'
+  | 'smurf_cat'
+  | 'banana_cat'
+  | 'sigma_head'
+  | 'ceo_monkey'
+  | 'capybara'
+  | 'fried_fish'
+  | 'ayam_geprek'
+  | 'patrick'
+  | 'shrek'
+  | 'among_us'
+  | 'sigma_duck'
+  // 6 Cute Animals
+  | 'kitty_bow'
+  | 'sun_bear'
+  | 'white_bunny'
+  | 'hamster'
+  | 'chick'
+  | 'orange_cat'
+  // 9 Sweet Foods & Drinks
+  | 'pudding'
+  | 'mochi'
+  | 'strawberry_milk'
+  | 'peach'
+  | 'bubble_tea'
+  | 'marshmallow'
+  | 'pink_donut'
+  | 'cupcake'
+  | 'macaron';
 
 export type CutToolId = 'scissors' | 'knife';
 export type CutTechnique = 'snip' | 'slice' | 'chop';
+
+export type CutSide = 'top' | 'right' | 'bottom' | 'left';
+
+export interface CutEdgeMarker {
+  /** Local cell coordinates of the sliced edge */
+  x: number;
+  y: number;
+  /** Which face of that cell was sliced open */
+  side: CutSide;
+  /** Optional slime blood color oozing out of this wound */
+  bloodColor?: MonsterColorId;
+}
 
 export interface Cell {
   x: number;
@@ -50,6 +96,7 @@ export type FaceMood =
   | 'curious'
   | 'panic'
   | 'wince'
+  | 'sad'
   | 'frankenstein'
   | 'celebrate';
 
@@ -61,14 +108,14 @@ export interface MonsterBlock {
   cellColors: MonsterColorId[];
   /** Primary display color (majority or first cell) */
   primaryColor: MonsterColorId;
-  /** Decorative monster theme (earth, strawberry, ocean, cat, dessert, dog, fruit, animal, jelly, plain) */
+  /** Decorative monster theme */
   theme?: MonsterThemeId;
   /** Optional sub-variant index for extra visual variety */
   variant?: number;
   /** Grid coordinates if placed inside the board; null when resting in tabletop tray */
   boardX: number | null;
   boardY: number | null;
-  /** World-space position in logical layout units (top-left of cell 0,0) */
+  /** World-space position in logical layout units */
   worldX: number;
   worldY: number;
   /** Smooth visual interpolation target for snapping/returning */
@@ -78,6 +125,10 @@ export interface MonsterBlock {
   lift: number;
   /** Stitched internal edges (visible surgical X-stitches!) */
   stitchedEdges: StitchedEdge[];
+  /** Exposed cut wound edges showing pale inner flesh & oozing slime beads */
+  cutEdges?: CutEdgeMarker[];
+  /** True once cut: monster stays gloomy/sad until the level puzzle is completed */
+  traumatized?: boolean;
   /** True once 2+ different colors have been sewn together into this block */
   isFrankenstein: boolean;
   /** Unique personality seed for blinking, arms, eyes, cheeks */
@@ -113,34 +164,25 @@ export interface TargetHint {
 }
 
 export interface CutLine {
-  /** Axis perpendicular to the cut: 'vertical' cuts between col x-1 and x; 'horizontal' cuts between row y-1 and y */
   axis: 'vertical' | 'horizontal';
-  /** Cut coordinate in block-local integer cell boundary space */
   index: number;
 }
 
 export interface CutPlan {
   blockId: string;
-  /** One or more lines that separate overlapping/out-of-bounds cells from fitting cells */
   lines: CutLine[];
-  /** Position on board where the player tried to drop it */
   dropBoardX: number;
   dropBoardY: number;
-  /** Exact source trigger */
   source: 'overlap' | 'manual';
-  /** Interactive progress along the primary cut line (0..1) */
   progress: number;
-  /** Whether the user is actively slicing/dragging scissors */
   isSlicing: boolean;
 }
 
 export interface StitchSeam {
   blockAId: string;
   blockBId: string;
-  /** World-space midpoint of the seam */
   midX: number;
   midY: number;
-  /** Segment endpoints in world-space for drawing glowing thread line */
   segments: Array<{
     x1: number;
     y1: number;
@@ -151,16 +193,13 @@ export interface StitchSeam {
     bx: number;
     by: number;
   }>;
-  /** True when the two blocks have different colors => "Daur Ulang" Frankenstein! */
   isFrankenstein: boolean;
-  /** Color previews */
   colorA: MonsterColorId;
   colorB: MonsterColorId;
 }
 
 export interface SplatterDecal {
   id: number;
-  /** World-space coordinates (stored relative to board/table layout) */
   x: number;
   y: number;
   radius: number;
@@ -169,7 +208,6 @@ export interface SplatterDecal {
   alpha: number;
   rotation: number;
   blobs: Array<{ dx: number; dy: number; r: number }>;
-  /** Optional target block id so splatters stick onto neighboring blocks too! */
   attachedBlockId?: string;
   localX?: number;
   localY?: number;
@@ -207,7 +245,7 @@ export interface FloatingText {
 
 export interface StitchAnimation {
   seam: StitchSeam;
-  progress: number; // 0..1
+  progress: number;
   duration: number;
   committed: boolean;
 }
@@ -216,7 +254,6 @@ export interface LevelDefinition {
   level: number;
   seed: number;
   board: BoardLayout;
-  /** Guaranteed solvable solution regions (used for hints and procedural verification) */
   solution: Array<{
     cells: Cell[];
     colorId: MonsterColorId;
@@ -233,9 +270,7 @@ export interface LevelDefinition {
     boardY?: number;
     hintLabel?: string;
   }>;
-  /** Number of intentional cut puzzles embedded in this level */
   cutOpportunities: number;
-  /** Number of intentional mismatched stitch puzzles embedded in this level */
   stitchOpportunities: number;
 }
 
@@ -268,9 +303,19 @@ export interface GameSnapshot {
   cutTool?: CutToolId;
   cutTechnique?: CutTechnique;
   cutPreviewIsFrankenstein?: boolean;
+  /** True while an interactive cut session (overlap or manual) is active */
+  cutActive?: boolean;
+  /** Normalized slice progress 0..1 */
+  cutProgress?: number;
+  /** True while player is actively holding pointer/button/key to advance blade */
+  cutHolding?: boolean;
+  /** True once blade physically contacts monster flesh (scream/cry/bleed starts!) */
+  cutEnteredFlesh?: boolean;
   activeBlockCount: number;
   stitchSeamCount: number;
   frankensteinSeamCount: number;
   hintMessage: string | null;
   isNewBest: boolean;
+  /** True when tabletop has no empty spot left to spawn a new block */
+  spawnBlocked?: boolean;
 }

@@ -322,7 +322,22 @@ export function generateLevel(level: number, seedOverride?: number): LevelDefini
     const lockedColor = pickColorForTheme(theme, rng, b.cellColors[0]);
     b.theme = theme;
     b.variant = Math.floor(rng() * 3);
-    if (theme === 'earth' || theme === 'strawberry' || theme === 'ocean') {
+    if (
+      theme === 'earth' ||
+      theme === 'strawberry' ||
+      theme === 'ocean' ||
+      theme === 'stone' ||
+      theme === 'smurf_cat' ||
+      theme === 'banana_cat' ||
+      theme === 'patrick' ||
+      theme === 'shrek' ||
+      theme === 'sigma_duck' ||
+      theme === 'chick' ||
+      theme === 'orange_cat' ||
+      theme === 'pudding' ||
+      theme === 'capybara' ||
+      theme === 'tung_sahur'
+    ) {
       b.cellColors = b.cells.map(() => lockedColor);
     }
   });

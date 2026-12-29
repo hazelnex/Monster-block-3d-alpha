@@ -1,16 +1,23 @@
 /**
- * Procedural Web Audio ASMR Slime Sound Synthesizer.
- * Layers filtered noise textures, resonant wet bandpass sweeps, glossy bubble pops,
- * sticky suction peels, crisp scissor snips, and Frankenstein electric crackles.
- * Zero external audio files required.
+ * Procedural Web Audio ASMR Slime Sound Synthesizer + real screaming audio clip
+ * loaded from /assets/aistudio/teriakan_f571e58b.mp3 that fades smoothly when cutting ends.
  */
+const SCREAM_AUDIO_URL = '/assets/aistudio/teriakan_f571e58b.mp3';
+
 export class SoundEffects {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private screamBuffer: AudioBuffer | null = null;
+  private screamLoading = false;
+  private activeScreamSrc: AudioBufferSourceNode | null = null;
+  private activeScreamGain: GainNode | null = null;
   private muted = false;
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    if (muted) {
+      this.stopMonsterScreamImmediate();
+    }
   }
 
   public isMuted(): boolean {
@@ -26,9 +33,117 @@ export class SoundEffects {
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.noiseBuffer = this.buildPinkishNoise(this.ctx, 1.0);
+      this.preloadScreamBuffer();
+    } else if (!this.screamBuffer && !this.screamLoading) {
+      this.preloadScreamBuffer();
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
+    }
+  }
+
+  private preloadScreamBuffer(): void {
+    if (!this.ctx || this.screamBuffer || this.screamLoading) return;
+    this.screamLoading = true;
+    const ctxRef = this.ctx;
+    fetch(SCREAM_AUDIO_URL)
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((arr) => ctxRef.decodeAudioData(arr))
+      .then((buf) => {
+        this.screamBuffer = buf;
+      })
+      .catch(() => {
+        // Keep graceful synth fallback if fetch/decode unavailable
+      })
+      .finally(() => {
+        this.screamLoading = false;
+      });
+  }
+
+  /** Start playing the real screaming MP3 continuously with a seamless sustained loop window! */
+  public startMonsterScream(): void {
+    const ctx = this.ready();
+    if (!ctx) return;
+    if (this.activeScreamSrc) return;
+    if (!this.screamBuffer) {
+      this.preloadScreamBuffer();
+      this.playPanic();
+      return;
+    }
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.screamBuffer;
+    src.loop = true;
+    const dur = this.screamBuffer.duration;
+    if (dur > 0.5) {
+      src.loopStart = Math.min(0.08, dur * 0.1);
+      src.loopEnd = Math.max(src.loopStart + 0.25, dur - 0.14);
+    }
+    src.playbackRate.setValueAtTime(0.98, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.76, now + 0.05);
+
+    src.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now, dur > 0.5 ? src.loopStart : 0);
+    this.activeScreamSrc = src;
+    this.activeScreamGain = gain;
+  }
+
+  /**
+   * Dynamically stretch scream pitch/tension while player holds to slice vs pauses blade mid-cut!
+   * Higher rising pitch while actively slicing; stretched slightly deeper continuous groan while paused inside.
+   */
+  public updateMonsterScreamState(activelySlicing: boolean, progress: number): void {
+    if (!this.ctx || !this.activeScreamSrc || !this.activeScreamGain) return;
+    const now = this.ctx.currentTime;
+    const p = Math.max(0, Math.min(1, progress));
+    const targetRate = activelySlicing ? 0.96 + p * 0.22 : 0.78 + Math.sin(now * 6.5) * 0.03;
+    const targetGain = activelySlicing ? 0.78 : 0.62;
+    try {
+      this.activeScreamSrc.playbackRate.setTargetAtTime(targetRate, now, activelySlicing ? 0.06 : 0.11);
+      this.activeScreamGain.gain.setTargetAtTime(targetGain, now, 0.08);
+    } catch {
+      // ignore if node already stopped
+    }
+  }
+
+  /** Smoothly fade out and stop the screaming audio right as cutting finishes! */
+  public fadeOutMonsterScream(fadeSeconds = 0.42): void {
+    if (!this.ctx || !this.activeScreamSrc || !this.activeScreamGain) return;
+    const ctx = this.ctx;
+    const src = this.activeScreamSrc;
+    const gain = this.activeScreamGain;
+    this.activeScreamSrc = null;
+    this.activeScreamGain = null;
+    const now = ctx.currentTime;
+    try {
+      const cur = Math.max(0.001, gain.gain.value);
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(cur, now);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + fadeSeconds);
+      src.playbackRate.setTargetAtTime(0.72, now, fadeSeconds * 0.5);
+      src.stop(now + fadeSeconds + 0.04);
+    } catch {
+      try {
+        src.stop();
+      } catch {
+        // already stopped
+      }
+    }
+  }
+
+  public stopMonsterScreamImmediate(): void {
+    if (!this.activeScreamSrc) return;
+    const src = this.activeScreamSrc;
+    this.activeScreamSrc = null;
+    this.activeScreamGain = null;
+    try {
+      src.stop();
+    } catch {
+      // already stopped
     }
   }
 
@@ -222,24 +337,68 @@ export class SoundEffects {
     this.bubblePop(ctx, now + 0.15, 640, 0.05);
   }
 
-  /** Ultra-satisfying ASMR scissor snip + viscous slime tear + bubble splatter cascade! */
+  /** Ultra-satisfying ASMR double scissor snip + deep viscous slime tear + bubble splatter cascade! */
   public playCutSlice(): void {
     const ctx = this.ready();
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // 1. Crisp metallic scissor snip
-    this.wetSquelch(ctx, now, 0.11, 3400, 1200, 3.6, 0.42);
+    // 1. Crisp metallic double scissor snip
+    this.wetSquelch(ctx, now, 0.08, 4200, 1400, 3.8, 0.44);
+    this.wetSquelch(ctx, now + 0.05, 0.11, 3400, 1100, 3.5, 0.42);
     // 2. Thick viscous wet slime shear/tear
-    this.wetSquelch(ctx, now + 0.02, 0.24, 920, 220, 5.2, 0.48);
-    this.wetSquelch(ctx, now + 0.07, 0.18, 1650, 480, 6.0, 0.32);
+    this.wetSquelch(ctx, now + 0.025, 0.28, 980, 190, 5.4, 0.52);
+    this.wetSquelch(ctx, now + 0.08, 0.22, 1750, 420, 6.2, 0.36);
 
-    // 3. Juicy cascade of 7 ASMR glossy bubble pops & splat drops!
-    for (let i = 0; i < 7; i++) {
-      const t = now + 0.04 + i * 0.036 + Math.random() * 0.015;
-      const base = 300 + (6 - i) * 75 + Math.random() * 110;
-      this.bubblePop(ctx, t, base, 0.11 - i * 0.009);
+    // 3. Juicy cascade of 9 ASMR glossy bubble pops & splat drops!
+    for (let i = 0; i < 9; i++) {
+      const t = now + 0.03 + i * 0.032 + Math.random() * 0.014;
+      const base = 280 + (8 - i) * 70 + Math.random() * 110;
+      this.bubblePop(ctx, t, base, 0.115 - i * 0.008);
     }
+  }
+
+  /** Expressive cartoon monster cry squeak + weeping hiccup after getting sliced! */
+  public playMonsterCry(): void {
+    const ctx = this.ready();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+    const gain = ctx.createGain();
+
+    osc.type = 'sawtooth';
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1600, now);
+    filter.frequency.exponentialRampToValueAtTime(680, now + 0.42);
+
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 0.07);
+    osc.frequency.exponentialRampToValueAtTime(510, now + 0.38);
+
+    lfo.frequency.setValueAtTime(19, now);
+    lfoGain.gain.setValueAtTime(28, now);
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.095, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    lfo.start(now);
+    osc.stop(now + 0.44);
+    lfo.stop(now + 0.44);
+
+    // Little teary hiccup pops
+    this.bubblePop(ctx, now + 0.28, 760, 0.06);
+    this.bubblePop(ctx, now + 0.39, 580, 0.05);
   }
 
   /** Crisp metallic scissor snip tick while animating */
@@ -256,24 +415,22 @@ export class SoundEffects {
     const ctx = this.ready();
     if (!ctx) return;
     const now = ctx.currentTime;
-    // Metallic shimmer zing
     const zing = ctx.createOscillator();
     const zGain = ctx.createGain();
     zing.type = 'triangle';
-    zing.frequency.setValueAtTime(1450, now);
-    zing.frequency.exponentialRampToValueAtTime(620, now + 0.16);
+    zing.frequency.setValueAtTime(1550, now);
+    zing.frequency.exponentialRampToValueAtTime(540, now + 0.18);
     zGain.gain.setValueAtTime(0.001, now);
-    zGain.gain.linearRampToValueAtTime(0.09, now + 0.02);
-    zGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    zGain.gain.linearRampToValueAtTime(0.11, now + 0.02);
+    zGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
     zing.connect(zGain);
     zGain.connect(ctx.destination);
     zing.start(now);
-    zing.stop(now + 0.2);
+    zing.stop(now + 0.22);
 
-    // Smooth wet slime parting
-    this.wetSquelch(ctx, now + 0.01, 0.24, 1500, 260, 5.8, 0.44);
-    for (let i = 0; i < 6; i++) {
-      this.bubblePop(ctx, now + 0.04 + i * 0.032, 360 + i * 95, 0.095 - i * 0.01);
+    this.wetSquelch(ctx, now + 0.01, 0.28, 1600, 220, 5.8, 0.48);
+    for (let i = 0; i < 8; i++) {
+      this.bubblePop(ctx, now + 0.035 + i * 0.028, 340 + i * 90, 0.1 - i * 0.009);
     }
   }
 
@@ -282,23 +439,22 @@ export class SoundEffects {
     const ctx = this.ready();
     if (!ctx) return;
     const now = ctx.currentTime;
-    // Wooden board thwack
     const thud = ctx.createOscillator();
     const tGain = ctx.createGain();
     thud.type = 'sine';
-    thud.frequency.setValueAtTime(240, now);
-    thud.frequency.exponentialRampToValueAtTime(52, now + 0.11);
+    thud.frequency.setValueAtTime(260, now);
+    thud.frequency.exponentialRampToValueAtTime(48, now + 0.12);
     tGain.gain.setValueAtTime(0.001, now);
-    tGain.gain.linearRampToValueAtTime(0.32, now + 0.006);
-    tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    tGain.gain.linearRampToValueAtTime(0.36, now + 0.006);
+    tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
     thud.connect(tGain);
     tGain.connect(ctx.destination);
     thud.start(now);
-    thud.stop(now + 0.14);
+    thud.stop(now + 0.15);
 
-    this.wetSquelch(ctx, now, 0.18, 2200, 240, 4.2, 0.5);
-    for (let i = 0; i < 8; i++) {
-      this.bubblePop(ctx, now + 0.02 + i * 0.025, 290 + (7 - i) * 85, 0.115 - i * 0.01);
+    this.wetSquelch(ctx, now, 0.21, 2400, 220, 4.2, 0.54);
+    for (let i = 0; i < 9; i++) {
+      this.bubblePop(ctx, now + 0.018 + i * 0.023, 280 + (8 - i) * 80, 0.12 - i * 0.009);
     }
   }
 
@@ -311,6 +467,28 @@ export class SoundEffects {
     this.bubblePop(ctx, now + 0.06, 560, 0.12);
     this.bubblePop(ctx, now + 0.12, 820, 0.1);
     this.wetSquelch(ctx, now + 0.02, 0.14, 420, 1280, 4.8, 0.24);
+  }
+
+  /** Gentle wooden knock when tabletop is completely full */
+  public playSpawnFull(): void {
+    const ctx = this.ready();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    for (let i = 0; i < 2; i++) {
+      const t = now + i * 0.095;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(210 - i * 35, t);
+      osc.frequency.exponentialRampToValueAtTime(110, t + 0.075);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.16, t + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.09);
+    }
   }
 
   /** Bouncy wet thread-pull ASMR zip when sewing slime seams */

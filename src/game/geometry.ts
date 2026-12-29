@@ -1,4 +1,4 @@
-import { Cell, CutLine, MonsterBlock, MonsterColorId, StitchedEdge } from './types';
+import { Cell, CutEdgeMarker, CutLine, CutSide, MonsterBlock, MonsterColorId, StitchedEdge } from './types';
 
 export function cellKey(x: number, y: number): string {
   return `${x},${y}`;
@@ -84,6 +84,68 @@ export function normalizeCells(
   };
 }
 
+export function rotateSideCW(side: CutSide): CutSide {
+  if (side === 'top') return 'right';
+  if (side === 'right') return 'bottom';
+  if (side === 'bottom') return 'left';
+  return 'top';
+}
+
+export function transformCutEdges(
+  cutEdges: CutEdgeMarker[] | undefined,
+  keptCells: Cell[],
+  shiftX: number,
+  shiftY: number
+): CutEdgeMarker[] {
+  if (!cutEdges || cutEdges.length === 0) return [];
+  const present = new Set(keptCells.map((c) => cellKey(c.x, c.y)));
+  return cutEdges
+    .map((e) => ({ ...e, x: e.x - shiftX, y: e.y - shiftY }))
+    .filter((e) => present.has(cellKey(e.x, e.y)));
+}
+
+export function buildNewCutEdges(
+  originalCells: Cell[],
+  originalColors: MonsterColorId[],
+  partShiftX: number,
+  partShiftY: number,
+  partCells: Cell[],
+  existingCutEdges: CutEdgeMarker[] | undefined
+): CutEdgeMarker[] {
+  const origSet = new Set(originalCells.map((c) => cellKey(c.x, c.y)));
+  const partSet = new Set(partCells.map((c) => cellKey(c.x, c.y)));
+  const colorMap = new Map<string, MonsterColorId>();
+  originalCells.forEach((c, i) => colorMap.set(cellKey(c.x, c.y), originalColors[i]));
+
+  const out = transformCutEdges(existingCutEdges, partCells, partShiftX, partShiftY);
+  const existingKeys = new Set(out.map((e) => `${e.x},${e.y},${e.side}`));
+
+  const dirs: Array<{ dx: number; dy: number; side: CutSide }> = [
+    { dx: 1, dy: 0, side: 'right' },
+    { dx: -1, dy: 0, side: 'left' },
+    { dx: 0, dy: 1, side: 'bottom' },
+    { dx: 0, dy: -1, side: 'top' },
+  ];
+
+  for (const c of partCells) {
+    const ox = c.x + partShiftX;
+    const oy = c.y + partShiftY;
+    const bloodColor = colorMap.get(cellKey(ox, oy));
+    for (const d of dirs) {
+      const nbPartKey = cellKey(c.x + d.dx, c.y + d.dy);
+      const nbOrigKey = cellKey(ox + d.dx, oy + d.dy);
+      if (!partSet.has(nbPartKey) && origSet.has(nbOrigKey)) {
+        const k = `${c.x},${c.y},${d.side}`;
+        if (!existingKeys.has(k)) {
+          existingKeys.add(k);
+          out.push({ x: c.x, y: c.y, side: d.side, bloodColor });
+        }
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Rotate a block 90 degrees clockwise around its bounding box.
  */
@@ -100,12 +162,21 @@ export function rotateBlockCW(block: MonsterBlock): MonsterBlock {
     bx: height - 1 - e.by,
     by: e.bx,
   }));
+  const rotCutEdges: CutEdgeMarker[] = (block.cutEdges ?? []).map((e) => ({
+    ...e,
+    x: height - 1 - e.y,
+    y: e.x,
+    side: rotateSideCW(e.side),
+  }));
   const norm = normalizeCells(rotCells, block.cellColors, rotEdges);
+  const normCutEdges = transformCutEdges(rotCutEdges, norm.cells, norm.shiftX, norm.shiftY);
   return {
     ...block,
     cells: norm.cells,
     cellColors: norm.cellColors,
     stitchedEdges: norm.stitchedEdges,
+    cutEdges: normCutEdges,
+    traumatized: block.traumatized ?? false,
     primaryColor: computePrimaryColor(norm.cellColors),
     theme: block.theme,
     variant: block.variant,
@@ -431,6 +502,19 @@ export function mergeBlocks(
   const norm = normalizeCells(combinedCells, combinedColors, stitches);
   const frankenstein = isMultiColor(norm.cellColors);
 
+  // Combine cut wound edges from both blocks, stripping any wound face that just got sewn closed!
+  const combinedCellSet = new Set(combinedCells.map((c) => cellKey(c.x, c.y)));
+  const rawCutEdges: CutEdgeMarker[] = [
+    ...(blockA.cutEdges ?? []),
+    ...(blockB.cutEdges ?? []).map((e) => ({ ...e, x: e.x + offsetBX, y: e.y + offsetBY })),
+  ].filter((e) => {
+    const dx = e.side === 'right' ? 1 : e.side === 'left' ? -1 : 0;
+    const dy = e.side === 'bottom' ? 1 : e.side === 'top' ? -1 : 0;
+    return !combinedCellSet.has(cellKey(e.x + dx, e.y + dy));
+  });
+  const normCutEdges = transformCutEdges(rawCutEdges, norm.cells, norm.shiftX, norm.shiftY);
+  const stillTraumatized = Boolean(blockA.traumatized || blockB.traumatized);
+
   const merged: MonsterBlock = {
     id: newId,
     cells: norm.cells,
@@ -446,10 +530,12 @@ export function mergeBlocks(
     renderY: blockA.renderY,
     lift: 0,
     stitchedEdges: norm.stitchedEdges,
+    cutEdges: normCutEdges,
+    traumatized: stillTraumatized,
     isFrankenstein: frankenstein,
     seed: (blockA.seed + blockB.seed) % 9973,
-    moodOverride: frankenstein ? 'frankenstein' : 'happy',
-    moodTimer: newlyMismatched ? 2.8 : 1.4,
+    moodOverride: stillTraumatized ? 'sad' : frankenstein ? 'frankenstein' : 'happy',
+    moodTimer: stillTraumatized ? 0 : newlyMismatched ? 2.8 : 1.4,
     scaleX: 1.18,
     scaleY: 0.84,
     wiggle: 0.7,

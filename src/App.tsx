@@ -161,6 +161,7 @@ export default function App() {
           onGoTitle={() => engineRef.current?.goToTitle()}
           onConfirmCut={() => engineRef.current?.confirmCut()}
           onCancelCut={() => engineRef.current?.cancelCutMode()}
+          onHoldCutChange={(holding) => engineRef.current?.setHoldCut(holding)}
         />
       )}
     </main>

@@ -10,6 +10,7 @@ import {
   isBoardComplete,
 } from './gameLogic';
 import {
+  buildNewCutEdges,
   cellKey,
   computePrimaryColor,
   findBestCutLineForMask,
@@ -34,13 +35,15 @@ import { buildSmoothSlimeGeometry, groupSameColorRegions } from './slime3dContou
 import {
   createBoardParchmentTexture,
   createContactShadowTexture,
+  createMeatCrossSectionTextures,
   createMinecraftDirtTexture,
   createMinecraftGrassTexture,
   createStrawberrySeedTexture,
   createTileTableTextures,
   createWoodTextures,
 } from './slime3dTextures';
-import { createRandomMonsterBlock } from './themes';
+import { findEmptySpawnSpot } from './spawnLayout';
+import { createRandomMonsterBlock, MONSTER_THEMES } from './themes';
 import {
   CutLine,
   CutPlan,
@@ -94,6 +97,7 @@ interface SlimeBlockVisual {
   faceGroup: THREE.Group;
   happyFace: THREE.Group;
   panicFace: THREE.Group;
+  sadFace: THREE.Group;
   frankFace: THREE.Group;
   eyeLMesh: THREE.Mesh;
   eyeRMesh: THREE.Mesh;
@@ -116,7 +120,12 @@ interface ManualCutAnimation {
   line: CutLine;
   progress: number;
   duration: number;
+  contactThreshold: number;
+  hasEnteredFlesh: boolean;
+  isHolding: boolean;
+  oozeTimer: number;
   lastSnipIdx: number;
+  bladeStained: boolean;
   tool: CutToolId;
   technique: CutTechnique;
   committed: boolean;
@@ -222,6 +231,12 @@ export class Slime3DEngine {
   private overBin = false;
   private cutPlan: CutPlan | null = null;
   private cutAutoAnim = false;
+  private cutHolding = false;
+  private cutHasEnteredFlesh = false;
+  private cutOozeTimer = 0;
+  private cutBladeStained = false;
+  private cutSlitMesh: THREE.Mesh | null = null;
+  private lastCutEmit = 0;
   private manualCutHover: { blockId: string; line: CutLine } | null = null;
   private manualCutAnim: ManualCutAnimation | null = null;
   private stitchSeams: StitchSeam[] = [];
@@ -230,6 +245,10 @@ export class Slime3DEngine {
   private hint: TargetHint | null = null;
   private hintMessage: string | null = null;
   private hintTimer = 0;
+  private postCutZoomTimer = 0;
+  private spawnBlocked = false;
+  private scissorStainGroup = new THREE.Group();
+  private knifeStainGroup = new THREE.Group();
   private callouts: Callout3D[] = [];
 
   // Shared geometries & materials
@@ -244,6 +263,8 @@ export class Slime3DEngine {
   private contactShadowTex: THREE.CanvasTexture;
   private woodTex!: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture };
   private strawberryTex!: THREE.CanvasTexture;
+  private meatTex!: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture };
+  private meatFleshMat!: THREE.MeshPhysicalMaterial;
   private themeMats!: ThemeSharedMaterials;
   private slimeMatCache = new Map<string, THREE.MeshPhysicalMaterial>();
   private eyeWhiteMat: THREE.MeshStandardMaterial;
@@ -282,6 +303,7 @@ export class Slime3DEngine {
   private onPointerUpBound: (e: PointerEvent) => void;
   private onContextMenuBound: (e: MouseEvent) => void;
   private onKeyDownBound: (e: KeyboardEvent) => void;
+  private onKeyUpBound: (e: KeyboardEvent) => void;
   private onBlurBound: () => void;
 
   constructor(
@@ -386,6 +408,23 @@ export class Slime3DEngine {
     const grassTex = createMinecraftGrassTexture();
     const dirtTex = createMinecraftDirtTexture();
     this.strawberryTex = createStrawberrySeedTexture();
+    this.meatTex = createMeatCrossSectionTextures(maxAniso);
+    this.meatFleshMat = new THREE.MeshPhysicalMaterial({
+      color: '#ffffff',
+      map: this.meatTex.map,
+      emissive: '#ffd8dc',
+      emissiveMap: this.meatTex.map,
+      emissiveIntensity: 0.34,
+      bumpMap: this.meatTex.bumpMap,
+      bumpScale: 0.04,
+      roughness: 0.28,
+      metalness: 0.0,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.14,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
     this.themeMats = createThemeSharedMaterials(grassTex, dirtTex);
 
     this.eyeWhiteMat = new THREE.MeshStandardMaterial({
@@ -480,18 +519,21 @@ export class Slime3DEngine {
       }
     };
     this.onKeyDownBound = this.handleKeyDown.bind(this);
+    this.onKeyUpBound = this.handleKeyUp.bind(this);
     this.onBlurBound = () => {
       this.draggingBlockId = null;
       this.ghostGroup.clear();
-      if (this.cutPlan) this.cutPlan.isSlicing = false;
+      this.setHoldCut(false);
     };
 
     const el = this.renderer.domElement;
     el.addEventListener('pointerdown', this.onPointerDownBound);
     window.addEventListener('pointermove', this.onPointerMoveBound);
     window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointercancel', this.onPointerUpBound);
     el.addEventListener('contextmenu', this.onContextMenuBound);
     window.addEventListener('keydown', this.onKeyDownBound);
+    window.addEventListener('keyup', this.onKeyUpBound);
     window.addEventListener('blur', this.onBlurBound);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -512,6 +554,7 @@ export class Slime3DEngine {
 
   public destroy(): void {
     this.destroyed = true;
+    this.sfx.stopMonsterScreamImmediate();
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     this.resizeObserver?.disconnect();
@@ -519,8 +562,10 @@ export class Slime3DEngine {
     el.removeEventListener('pointerdown', this.onPointerDownBound);
     window.removeEventListener('pointermove', this.onPointerMoveBound);
     window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('pointercancel', this.onPointerUpBound);
     el.removeEventListener('contextmenu', this.onContextMenuBound);
     window.removeEventListener('keydown', this.onKeyDownBound);
+    window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('blur', this.onBlurBound);
     this.slimeMatCache.forEach((m) => m.dispose());
     this.renderer.dispose();
@@ -536,29 +581,65 @@ export class Slime3DEngine {
     let mat = this.slimeMatCache.get(key);
     if (!mat) {
       const pal = MONSTER_PALETTES[colorId];
+      const meta = MONSTER_THEMES[theme as keyof typeof MONSTER_THEMES];
       const isJelly = theme === 'jelly';
       const isStrawberry = theme === 'strawberry';
+      const isMatte = Boolean(meta?.matte);
+      const customHex = meta?.bodyColorHex;
+      const customDark = meta?.bodyDarkHex;
+      const baseColor = isStrawberry
+        ? new THREE.Color(0xffffff)
+        : customHex
+        ? new THREE.Color(customHex)
+        : new THREE.Color(pal.top).multiplyScalar(0.92);
       mat = new THREE.MeshPhysicalMaterial({
-        color: isStrawberry ? 0xffffff : new THREE.Color(pal.top).multiplyScalar(0.92),
+        color: baseColor,
         map: isStrawberry ? this.strawberryTex : null,
-        emissive: pal.topDark,
-        emissiveIntensity: isJelly ? 0.11 : 0.08,
-        roughness: isJelly ? 0.04 : 0.08,
+        emissive: customDark ?? pal.topDark,
+        emissiveIntensity: isMatte ? 0.04 : isJelly ? 0.11 : 0.08,
+        roughness: isMatte ? 0.62 : isJelly ? 0.04 : 0.08,
         metalness: 0.0,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.03,
+        clearcoat: isMatte ? 0.12 : 1.0,
+        clearcoatRoughness: isMatte ? 0.45 : 0.03,
         ior: 1.42,
-        specularIntensity: 1.0,
-        transparent: true,
-        transmission: this.isSoftwareGl ? 0 : isJelly ? 0.56 : 0.36,
+        specularIntensity: isMatte ? 0.35 : 1.0,
+        transparent: !isMatte,
+        transmission: this.isSoftwareGl || isMatte ? 0 : isJelly ? 0.56 : 0.36,
         thickness: 0.95,
-        attenuationColor: new THREE.Color(pal.blood),
+        attenuationColor: new THREE.Color(customDark ?? pal.blood),
         attenuationDistance: isJelly ? 1.85 : 1.35,
-        opacity: this.isSoftwareGl ? (isJelly ? 0.72 : 0.86) : isJelly ? 0.86 : 0.94,
+        opacity: isMatte ? 1.0 : this.isSoftwareGl ? (isJelly ? 0.72 : 0.86) : isJelly ? 0.86 : 0.94,
       });
       this.slimeMatCache.set(key, mat);
     }
     return mat;
+  }
+
+  private stainBlade(tool: CutToolId, colorId: MonsterColorId): void {
+    const group = tool === 'knife' ? this.knifeStainGroup : this.scissorStainGroup;
+    group.clear();
+    const pal = MONSTER_PALETTES[colorId];
+    const mat = new THREE.MeshPhysicalMaterial({
+      color: pal.blood,
+      emissive: pal.topDark,
+      emissiveIntensity: 0.18,
+      roughness: 0.06,
+      clearcoat: 1.0,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const drops = tool === 'knife' ? 6 : 5;
+    for (let i = 0; i < drops; i++) {
+      const r = 0.042 + (i % 3) * 0.022;
+      const smear = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), mat);
+      smear.scale.set(1.5 + (i % 2) * 0.5, 0.9, 0.35);
+      smear.position.set(
+        tool === 'knife' ? 0.12 + i * 0.23 : 0.18 + i * 0.2,
+        tool === 'knife' ? 0.12 + (i % 2) * 0.08 : 0.02 + (i % 2) * 0.05,
+        (i % 2 === 0 ? 1 : -1) * 0.05
+      );
+      group.add(smear);
+    }
   }
 
   private buildTabletop(maxAniso: number): void {
@@ -719,71 +800,81 @@ export class Slime3DEngine {
 
   private buildScissors(): void {
     this.scissorsGroup.clear();
+    // Upright kitchen shears oriented edge-down in the XY plane:
+    // Blades point forward along +X (rotated -PI/2 around Y -> +Z seam)
+    // Orange finger loops stay cleanly ABOVE & BEHIND the cut edge so the monster's crying face stays 100% readable!
     const makeBlade = (dir: -1 | 1) => {
       const g = new THREE.Group();
-      const blade = new THREE.Mesh(new RoundedBoxGeometry(1.55, 0.06, 0.24, 2, 0.02), this.metalMat);
-      blade.position.set(0.66, 0, dir * 0.05);
-      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.065, 10, 20), this.orangeHandleMat);
-      handle.rotation.x = Math.PI / 2;
-      handle.position.set(-0.32, 0.02, dir * 0.22);
-      const neck = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.055, 0.1), this.metalMat);
-      neck.position.set(-0.1, 0, dir * 0.12);
-      neck.rotation.y = dir * 0.35;
-      g.add(blade, neck, handle);
+      const blade = new THREE.Mesh(new RoundedBoxGeometry(1.42, 0.2, 0.045, 2, 0.015), this.metalMat);
+      blade.position.set(0.66, 0, dir * 0.024);
+      const edgeHighlight = new THREE.Mesh(
+        new THREE.BoxGeometry(1.36, 0.024, 0.052),
+        new THREE.MeshBasicMaterial({ color: '#f8fcff' })
+      );
+      edgeHighlight.position.set(0.66, dir * -0.095, dir * 0.024);
+      const neck = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.095, 0.048), this.metalMat);
+      neck.position.set(-0.2, dir * 0.075, dir * 0.024);
+      neck.rotation.z = dir * -0.24;
+      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.055, 10, 20), this.orangeHandleMat);
+      handle.position.set(-0.56, dir * 0.2, dir * 0.024);
+      g.add(blade, edgeHighlight, neck, handle);
       return g;
     };
     const b1 = makeBlade(-1);
     b1.name = 'bladeA';
     const b2 = makeBlade(1);
     b2.name = 'bladeB';
-    const screw = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.12, 14), this.brassMat);
-    screw.position.set(0.06, 0.02, 0);
-    this.scissorsGroup.add(b1, b2, screw);
+    const screw = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.11, 14), this.brassMat);
+    screw.rotation.x = Math.PI / 2;
+    screw.position.set(0.04, 0, 0);
+    this.scissorStainGroup.clear();
+    this.scissorsGroup.add(b1, b2, screw, this.scissorStainGroup);
   }
 
   private buildKnife(): void {
     this.knifeGroup.clear();
-    // Sleek glossy chef's knife pointing along +X
+    // Sleek glossy chef's knife oriented UPRIGHT edge-down in the XY plane!
     const bladeShape = new THREE.Shape();
-    bladeShape.moveTo(0, 0.22);
-    bladeShape.lineTo(1.55, 0.22);
-    bladeShape.quadraticCurveTo(1.88, 0.05, 1.98, -0.18);
-    bladeShape.quadraticCurveTo(1.1, -0.28, 0, -0.26);
+    bladeShape.moveTo(0, 0.24);
+    bladeShape.lineTo(1.52, 0.24);
+    bladeShape.quadraticCurveTo(1.86, 0.08, 1.98, -0.18);
+    bladeShape.quadraticCurveTo(1.08, -0.28, 0, -0.26);
     bladeShape.closePath();
 
     const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, {
-      depth: 0.045,
+      depth: 0.042,
       bevelEnabled: true,
-      bevelThickness: 0.015,
-      bevelSize: 0.012,
+      bevelThickness: 0.012,
+      bevelSize: 0.01,
       bevelSegments: 2,
     });
     bladeGeo.center();
     const blade = new THREE.Mesh(bladeGeo, this.metalMat);
-    blade.position.set(0.75, 0.08, 0);
-    blade.rotation.x = Math.PI / 2;
+    blade.position.set(0.66, 0.24, 0);
 
-    // Bright sharpened edge strip
+    // Bright sharpened bottom edge strip along -Y
     const edge = new THREE.Mesh(
-      new THREE.BoxGeometry(1.75, 0.018, 0.04),
+      new THREE.BoxGeometry(1.72, 0.024, 0.052),
       new THREE.MeshBasicMaterial({ color: '#ffffff' })
     );
-    edge.position.set(0.78, -0.02, 0.22);
+    edge.position.set(0.64, -0.02, 0);
 
     // Metallic bolster guard
-    const bolster = new THREE.Mesh(new RoundedBoxGeometry(0.16, 0.22, 0.24, 2, 0.03), this.metalMat);
-    bolster.position.set(-0.22, 0.05, 0);
+    const bolster = new THREE.Mesh(new RoundedBoxGeometry(0.16, 0.24, 0.16, 2, 0.03), this.metalMat);
+    bolster.position.set(-0.32, 0.34, 0);
 
-    // Dark walnut handle with 2 brass rivets
-    const handle = new THREE.Mesh(new RoundedBoxGeometry(0.95, 0.16, 0.22, 3, 0.05), this.darkWoodHandleMat);
-    handle.position.set(-0.74, 0.06, 0);
-    const r1 = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.25, 10), this.brassMat);
+    // Dark walnut handle rising gently up-back with 2 brass rivets
+    const handle = new THREE.Mesh(new RoundedBoxGeometry(0.95, 0.22, 0.16, 3, 0.05), this.darkWoodHandleMat);
+    handle.position.set(-0.84, 0.39, 0);
+    handle.rotation.z = -0.12;
+    const r1 = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.2, 10), this.brassMat);
     r1.rotation.x = Math.PI / 2;
-    r1.position.set(-0.52, 0.06, 0);
+    r1.position.set(-0.62, 0.37, 0);
     const r2 = r1.clone();
-    r2.position.x = -0.94;
+    r2.position.set(-1.04, 0.42, 0);
 
-    this.knifeGroup.add(blade, edge, bolster, handle, r1, r2);
+    this.knifeStainGroup.clear();
+    this.knifeGroup.add(blade, edge, bolster, handle, r1, r2, this.knifeStainGroup);
   }
 
   private buildNeedle(): void {
@@ -830,7 +921,8 @@ export class Slime3DEngine {
   private getOrCreateBlockVisual(block: MonsterBlock): SlimeBlockVisual {
     const theme = block.theme ?? 'plain';
     const variant = block.variant ?? 0;
-    const signature = `${block.cells.map((c) => `${c.x},${c.y}`).join(';')}|${block.cellColors.join(',')}|${block.stitchedEdges.length}|${block.isFrankenstein ? 1 : 0}|${theme}|${variant}`;
+    const cutSig = (block.cutEdges ?? []).map((e) => `${e.x},${e.y},${e.side}`).join(',');
+    const signature = `${block.cells.map((c) => `${c.x},${c.y}`).join(';')}|${block.cellColors.join(',')}|${block.stitchedEdges.length}|${cutSig}|${block.isFrankenstein ? 1 : 0}|${theme}|${variant}`;
     const existing = this.blockVisuals.get(block.id);
     if (existing && existing.signature === signature) {
       return existing;
@@ -852,16 +944,29 @@ export class Slime3DEngine {
     for (const region of regions) {
       const colorId = region.color as MonsterColorId;
       if (theme === 'earth') {
-        // Minecraft-style pixel earth/grass block with clean subtle bevel
+        // Minecraft-style pixel earth/grass block with flush flat meat cut walls when sliced!
+        const hasCuts = Boolean(block.cutEdges && block.cutEdges.length > 0);
         const dirtGeo = buildSmoothSlimeGeometry(
           region.cells,
           bounds.width,
           bounds.height,
           CELL_SIZE,
           BLOCK_HEIGHT * 0.86,
-          { cornerRadius: 0.08, bevelSize: 0.03, bevelThickness: 0.04, bevelSegments: 2, inset: 0.02 }
+          {
+            cornerRadius: 0.08,
+            bevelSize: 0.03,
+            bevelThickness: 0.04,
+            bevelSegments: 2,
+            inset: 0.02,
+            cutEdges: block.cutEdges,
+            emitMeatFaces: true,
+            cutPlaneInset: 0.082,
+          }
         );
-        const dirtMesh = new THREE.Mesh(dirtGeo, this.themeMats.dirtSideMat);
+        const dirtMesh = new THREE.Mesh(
+          dirtGeo,
+          hasCuts ? [this.themeMats.dirtSideMat, this.meatFleshMat] : this.themeMats.dirtSideMat
+        );
         dirtMesh.castShadow = !this.isSoftwareGl;
         dirtMesh.receiveShadow = true;
         dirtMesh.userData.blockId = block.id;
@@ -874,7 +979,15 @@ export class Slime3DEngine {
           bounds.height,
           CELL_SIZE,
           BLOCK_HEIGHT * 0.24,
-          { cornerRadius: 0.08, bevelSize: 0.035, bevelThickness: 0.04, bevelSegments: 2, inset: 0.015 }
+          {
+            cornerRadius: 0.08,
+            bevelSize: 0.035,
+            bevelThickness: 0.04,
+            bevelSegments: 2,
+            inset: 0.015,
+            cutEdges: block.cutEdges,
+            cutPlaneInset: 0.085,
+          }
         );
         const grassMesh = new THREE.Mesh(grassGeo, this.themeMats.grassTopMat);
         grassMesh.position.y = BLOCK_HEIGHT * 0.78;
@@ -883,6 +996,7 @@ export class Slime3DEngine {
         bodyGroup.add(grassMesh);
         hitProxies.push(grassMesh);
       } else {
+        const hasCuts = Boolean(block.cutEdges && block.cutEdges.length > 0);
         const mat = this.getSlimeMaterial(colorId, theme);
         const outerGeo = buildSmoothSlimeGeometry(
           region.cells,
@@ -896,16 +1010,19 @@ export class Slime3DEngine {
             bevelThickness: 0.09,
             bevelSegments: 4,
             inset: 0.03,
+            cutEdges: block.cutEdges,
+            emitMeatFaces: true,
+            cutPlaneInset: 0.082,
           }
         );
-        const outerMesh = new THREE.Mesh(outerGeo, mat);
+        const outerMesh = new THREE.Mesh(outerGeo, hasCuts ? [mat, this.meatFleshMat] : mat);
         outerMesh.castShadow = !this.isSoftwareGl;
         outerMesh.receiveShadow = true;
         outerMesh.userData.blockId = block.id;
         bodyGroup.add(outerMesh);
         hitProxies.push(outerMesh);
 
-        // Rich saturated translucent inner jelly core matching the exact seamless contour!
+        // Rich saturated translucent inner jelly core tucked safely behind flat sliced meat walls!
         const palCell = MONSTER_PALETTES[colorId];
         const coreGeo = buildSmoothSlimeGeometry(
           region.cells,
@@ -918,7 +1035,9 @@ export class Slime3DEngine {
             bevelSize: 0.04,
             bevelThickness: 0.06,
             bevelSegments: 2,
-            inset: 0.16,
+            inset: hasCuts ? 0.2 : 0.16,
+            cutEdges: block.cutEdges,
+            cutPlaneInset: 0.14,
           }
         );
         const coreMesh = new THREE.Mesh(
@@ -994,6 +1113,43 @@ export class Slime3DEngine {
       addBolt(maxX, 1);
     }
 
+    // 3b. Subtle wet glossy blood droplets clinging to the flush meat cut wall (NO protruding box slabs or top lips!)
+    if (block.cutEdges && block.cutEdges.length > 0) {
+      const cutPlaneInset = 0.082;
+      for (const ce of block.cutEdges) {
+        const bloodCol = ce.bloodColor ?? block.primaryColor;
+        const bloodHex = MONSTER_PALETTES[bloodCol].blood;
+        const bloodMat = new THREE.MeshPhysicalMaterial({
+          color: bloodHex,
+          emissive: MONSTER_PALETTES[bloodCol].topDark,
+          emissiveIntensity: 0.16,
+          roughness: 0.06,
+          clearcoat: 1.0,
+        });
+        const cx = (ce.x - (bounds.width - 1) / 2) * CELL_SIZE;
+        const cz = (ce.y - (bounds.height - 1) / 2) * CELL_SIZE;
+        const isVert = ce.side === 'left' || ce.side === 'right';
+        const sign = ce.side === 'right' || ce.side === 'bottom' ? 1 : -1;
+        const wx = isVert ? cx + sign * (CELL_SIZE * 0.5 - cutPlaneInset) : cx;
+        const wz = !isVert ? cz + sign * (CELL_SIZE * 0.5 - cutPlaneInset) : cz;
+
+        // Tiny glossy slime-blood beads clinging directly onto the lower flat cut face
+        for (let d = -1; d <= 1; d++) {
+          const bead = new THREE.Mesh(
+            new THREE.SphereGeometry(0.026 + (d === 0 ? 0.01 : 0), 8, 6),
+            bloodMat
+          );
+          bead.scale.set(0.85, 1.35, 0.85);
+          bead.position.set(
+            isVert ? wx + sign * 0.012 : wx + d * 0.24,
+            BLOCK_HEIGHT * (d === 0 ? 0.14 : 0.28),
+            !isVert ? wz + sign * 0.012 : wz + d * 0.24
+          );
+          bodyGroup.add(bead);
+        }
+      }
+    }
+
     // 4. Cute Stubby Waving 3D Slime Arms!
     const pal = MONSTER_PALETTES[block.primaryColor];
     const armMat =
@@ -1045,7 +1201,8 @@ export class Slime3DEngine {
       eyeGap,
       block.seed,
       this.themeMats,
-      armMat
+      armMat,
+      block.cutEdges
     );
 
     // Happy / Default Face
@@ -1073,37 +1230,82 @@ export class Slime3DEngine {
     smile.position.set(0, 0.025, 0.08);
     happyFace.add(eyeL, eyeRMesh, pupilL, pupilR, cheekL, cheekR, smile);
 
-    // Panic Crying Face (`> <` + streaming cyan tears + screaming mouth!)
+    // Panic Screaming Face (`> <` + wide clenched white teeth grid + cyan waterfall tears + sweat drop!)
     const panicFace = new THREE.Group();
     const makeCrossEye = (ex: number, dir: 1 | -1) => {
       const eg = new THREE.Group();
-      const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 0.045), this.pupilMat);
-      b1.rotation.y = dir * 0.55;
-      b1.position.set(0, 0.04, -0.035);
+      const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.048, 0.052), this.pupilMat);
+      b1.rotation.y = dir * 0.56;
+      b1.position.set(0, 0.045, -0.042);
       const b2 = b1.clone();
-      b2.rotation.y = -dir * 0.55;
-      b2.position.set(0, 0.04, 0.035);
-      const tear = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), this.tearMat);
-      tear.scale.set(0.85, 0.5, 1.8);
-      tear.position.set(dir * 0.03, 0.03, 0.14);
-      eg.add(b1, b2, tear);
-      eg.position.set(ex, 0, -0.04);
+      b2.rotation.y = -dir * 0.56;
+      b2.position.set(0, 0.045, 0.042);
+      // Streaming cyan waterfall tears pouring down both cheeks!
+      const stream = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.024, 0.26), this.tearMat);
+      stream.position.set(dir * -0.05, 0.026, 0.145);
+      stream.rotation.y = dir * -0.18;
+      const tearDrop = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), this.tearMat);
+      tearDrop.scale.set(0.85, 0.5, 1.35);
+      tearDrop.position.set(dir * -0.08, 0.028, 0.28);
+      eg.add(b1, b2, stream, tearDrop);
+      eg.position.set(ex, 0, -0.055);
       return eg;
     };
-    panicFace.add(makeCrossEye(-eyeGap, 1), makeCrossEye(eyeGap, -1));
-    const screamMouth = new THREE.Mesh(
-      new RoundedBoxGeometry(0.32, 0.05, 0.22, 2, 0.02),
-      new THREE.MeshStandardMaterial({ color: '#381519', roughness: 0.7 })
+    const sweatDrop = new THREE.Mesh(new THREE.SphereGeometry(0.062, 8, 6), this.tearMat);
+    sweatDrop.scale.set(0.85, 0.6, 1.45);
+    sweatDrop.position.set(eyeGap + 0.24, 0.06, -0.19);
+    panicFace.add(makeCrossEye(-eyeGap, 1), makeCrossEye(eyeGap, -1), sweatDrop);
+
+    // Wide clenched white teeth grid screaming mouth matching reference video!
+    const mouthCavity = new THREE.Mesh(
+      new RoundedBoxGeometry(0.42, 0.052, 0.24, 2, 0.024),
+      new THREE.MeshStandardMaterial({ color: '#331117', roughness: 0.72 })
     );
-    screamMouth.position.set(0, 0.02, 0.17);
-    const tongue = new THREE.Mesh(
-      new THREE.SphereGeometry(0.075, 10, 8),
-      new THREE.MeshStandardMaterial({ color: '#ff6e91', roughness: 0.35 })
+    mouthCavity.position.set(0, 0.02, 0.165);
+    const teethSlab = new THREE.Mesh(
+      new THREE.BoxGeometry(0.36, 0.04, 0.165),
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.28 })
     );
-    tongue.scale.set(1.2, 0.4, 0.9);
-    tongue.position.set(0, 0.042, 0.22);
-    panicFace.add(screamMouth, tongue);
+    teethSlab.position.set(0, 0.042, 0.165);
+    const toothLineH = new THREE.Mesh(new THREE.BoxGeometry(0.365, 0.015, 0.018), this.pupilMat);
+    toothLineH.position.set(0, 0.064, 0.165);
+    panicFace.add(mouthCavity, teethSlab, toothLineH);
+    for (const tx of [-0.11, -0.036, 0.036, 0.11]) {
+      const toothLineV = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.015, 0.17), this.pupilMat);
+      toothLineV.position.set(tx, 0.064, 0.165);
+      panicFace.add(toothLineV);
+    }
     panicFace.visible = false;
+
+    // Persistent Gloomy / Sad Face after cutting (stays sad until puzzle victory!)
+    const sadFace = new THREE.Group();
+    const sEyeL = new THREE.Mesh(new THREE.SphereGeometry(eyeR * 0.94, 12, 10), this.eyeWhiteMat);
+    sEyeL.scale.set(1, 0.56, 1);
+    sEyeL.position.set(-eyeGap, 0.02, -0.04);
+    const sEyeR = sEyeL.clone();
+    sEyeR.position.x = eyeGap;
+    const sPupL = new THREE.Mesh(new THREE.SphereGeometry(eyeR * 0.48, 10, 8), this.pupilMat);
+    sPupL.scale.set(1, 0.5, 1);
+    sPupL.position.set(-eyeGap, 0.072, -0.02);
+    const sPupR = sPupL.clone();
+    sPupR.position.x = eyeGap;
+    const browL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.032, 0.038), this.pupilMat);
+    browL.position.set(-eyeGap, 0.056, -0.14);
+    browL.rotation.y = 0.42;
+    const browR = browL.clone();
+    browR.position.x = eyeGap;
+    browR.rotation.y = -0.42;
+    const frown = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.028, 8, 16, Math.PI), this.pupilMat);
+    frown.rotation.x = Math.PI / 2;
+    frown.rotation.z = Math.PI;
+    frown.position.set(0, 0.026, 0.21);
+    const clingTearL = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 6), this.tearMat);
+    clingTearL.scale.set(0.8, 0.55, 1.35);
+    clingTearL.position.set(-eyeGap - 0.05, 0.035, 0.055);
+    const clingTearR = clingTearL.clone();
+    clingTearR.position.x = eyeGap + 0.05;
+    sadFace.add(sEyeL, sEyeR, sPupL, sPupR, browL, browR, frown, clingTearL, clingTearR);
+    sadFace.visible = false;
 
     // Frankenstein Mismatched Goofy Face!
     const frankFace = new THREE.Group();
@@ -1129,7 +1331,7 @@ export class Slime3DEngine {
     frankFace.add(fEyeL, fEyeR, fPupL, fPupR, brow, fSmile);
     frankFace.visible = false;
 
-    faceGroup.add(happyFace, panicFace, frankFace);
+    faceGroup.add(happyFace, panicFace, sadFace, frankFace);
     bodyGroup.add(faceGroup);
 
     // 6. Soft grounded contact shadow plane underneath entire block
@@ -1158,6 +1360,7 @@ export class Slime3DEngine {
       faceGroup,
       happyFace,
       panicFace,
+      sadFace,
       frankFace,
       eyeLMesh: block.isFrankenstein ? fEyeL : eyeL,
       eyeRMesh: block.isFrankenstein ? fEyeR : eyeRMesh,
@@ -1191,6 +1394,7 @@ export class Slime3DEngine {
   // ===== Level Loading & Positioning =====
 
   private loadLevel(level: number, seedOverride?: number): void {
+    this.sfx.stopMonsterScreamImmediate();
     this.levelDef = generateLevel(level, seedOverride);
     this.splatterGroup.clear();
     this.hintGroup.clear();
@@ -1203,6 +1407,11 @@ export class Slime3DEngine {
     this.hoveredBlockId = null;
     this.cutPlan = null;
     this.cutAutoAnim = false;
+    this.cutHolding = false;
+    this.cutHasEnteredFlesh = false;
+    this.cutOozeTimer = 0;
+    this.cutBladeStained = false;
+    this.clearCutSlitMesh();
     this.scissorsGroup.visible = false;
     this.knifeGroup.visible = false;
     this.needleGroup.visible = false;
@@ -1217,6 +1426,10 @@ export class Slime3DEngine {
     this.frankensteins = 0;
     this.elapsedSeconds = 0;
     this.victoryPulse = 0;
+    this.postCutZoomTimer = 0;
+    this.spawnBlocked = false;
+    this.scissorStainGroup.clear();
+    this.knifeStainGroup.clear();
     this.isNewBest = false;
     this.tool = 'move';
 
@@ -1318,18 +1531,28 @@ export class Slime3DEngine {
     };
   }
 
-  /** Clean non-overlapping 3D tray shelf to the right (landscape) or below the board (portrait)! */
+  private getLayoutMode(): 'desktop' | 'mobile-portrait' | 'mobile-landscape' {
+    if (this.width < this.height * 0.92) return 'mobile-portrait';
+    if (this.height < 560) return 'mobile-landscape';
+    return 'desktop';
+  }
+
+  /** Clean non-overlapping 3D tray shelf tuned for desktop, mobile portrait, and mobile landscape! */
   private arrangeTray3D(): void {
     const trayBlocks = this.blocks.filter((b) => b.boardX === null);
-    const isPortrait = this.width < this.height * 0.92;
-    const startX = isPortrait ? -5.5 : 0.35;
-    const maxRight = isPortrait ? -0.9 : 5.4;
-    const startZ = isPortrait ? 2.55 : -2.65;
-    const gapX = isPortrait ? 0.65 : 0.95;
-    const gapZ = isPortrait ? 0.65 : 0.92;
+    const mode = this.getLayoutMode();
+    const isPortrait = mode === 'mobile-portrait';
+    const isMobileLand = mode === 'mobile-landscape';
+    const startX = isPortrait ? -5.5 : 0.4;
+    const maxRight = isPortrait ? -0.9 : isMobileLand ? 6.0 : 5.4;
+    const startZ = isPortrait ? 2.55 : isMobileLand ? -2.4 : -2.65;
+    const gapX = isPortrait ? 0.65 : isMobileLand ? 0.78 : 0.95;
+    const gapZ = isPortrait ? 0.65 : isMobileLand ? 0.72 : 0.92;
 
     if (isPortrait) {
       BIN_POS.set(-1.35, 0, -3.1);
+    } else if (isMobileLand) {
+      BIN_POS.set(6.45, 0, 2.3);
     } else {
       BIN_POS.set(5.75, 0, 2.55);
     }
@@ -1361,16 +1584,25 @@ export class Slime3DEngine {
   }
 
   private updateCameraHome(): void {
-    const isPortrait = this.width < this.height * 0.92;
+    const mode = this.getLayoutMode();
+    const isPortrait = mode === 'mobile-portrait';
+    const isMobileLand = mode === 'mobile-landscape';
     const boardMidX = BOARD_ORIGIN_X + (this.levelDef.board.cols * CELL_SIZE) / 2;
-    const targetX = isPortrait ? boardMidX + 0.1 : 0.25;
+    const targetX = isPortrait ? boardMidX + 0.1 : isMobileLand ? -0.65 : 0.25;
     if (this.cameraTilt === 'top') {
-      this.camPosTarget.set(targetX, isPortrait ? 20.5 : 15.6, isPortrait ? 2.6 : 0.85);
-      this.camLookTarget.set(targetX, 0, isPortrait ? 1.8 : 0.35);
+      this.camPosTarget.set(
+        targetX,
+        isPortrait ? 21.8 : isMobileLand ? 14.5 : 15.6,
+        isPortrait ? 2.6 : 0.85
+      );
+      this.camLookTarget.set(targetX, 0, isPortrait ? 2.3 : 0.35);
     } else {
-      // Heroic 3/4 glossy jelly angle showing depth, clearcoat reflections & 3D thickness without HUD overlap!
-      this.camPosTarget.set(targetX, isPortrait ? 17.6 : 12.6, isPortrait ? 12.6 : 10.2);
-      this.camLookTarget.set(targetX, 0, isPortrait ? 2.1 : 0.65);
+      this.camPosTarget.set(
+        targetX,
+        isPortrait ? 18.8 : isMobileLand ? 11.4 : 12.6,
+        isPortrait ? 13.6 : isMobileLand ? 8.8 : 10.2
+      );
+      this.camLookTarget.set(targetX, 0, isPortrait ? 2.4 : isMobileLand ? 0.35 : 0.65);
     }
     if (this.phase === 'title') {
       this.camPosTarget.y += 0.6;
@@ -1378,21 +1610,23 @@ export class Slime3DEngine {
   }
 
   private resize(): void {
-    const wasPortrait = this.width < this.height * 0.92;
+    const prevMode = this.getLayoutMode();
     const rect = this.container.getBoundingClientRect();
     this.width = Math.max(320, Math.round(rect.width || window.innerWidth));
     this.height = Math.max(320, Math.round(rect.height || window.innerHeight));
-    const isPortrait = this.width < this.height * 0.92;
+    const mode = this.getLayoutMode();
     this.camera.aspect = this.width / this.height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(this.width, this.height, false);
-    if (isPortrait) {
+    if (mode === 'mobile-portrait') {
       BIN_POS.set(-1.35, 0, -3.1);
+    } else if (mode === 'mobile-landscape') {
+      BIN_POS.set(6.45, 0, 2.3);
     } else {
       BIN_POS.set(5.75, 0, 2.55);
     }
     this.binGroup.position.copy(BIN_POS);
-    if (wasPortrait !== isPortrait && this.blocks.length > 0 && !this.draggingBlockId && !this.cutPlan) {
+    if (prevMode !== mode && this.blocks.length > 0 && !this.draggingBlockId && !this.cutPlan) {
       this.arrangeTray3D();
       this.recomputeStitchSeams();
       this.renderStitchSeamVisuals();
@@ -1411,6 +1645,12 @@ export class Slime3DEngine {
 
   public setPhase(next: GamePhase): void {
     this.phase = next;
+    if (next === 'title' || next === 'paused' || next === 'victory') {
+      this.sfx.fadeOutMonsterScream(0.18);
+    }
+    if (next === 'title') {
+      this.postCutZoomTimer = 0;
+    }
     document.body.dataset.state = next === 'victory' ? 'gameover' : next;
     this.updateCameraHome();
     this.emitSnapshot();
@@ -1440,90 +1680,66 @@ export class Slime3DEngine {
     this.emitSnapshot();
   }
 
-  /** Spawn a brand-new random procedural themed slime monster on the tray if player needs extra pieces! */
+  /** Unlimited random procedural spawning guarded strictly by EMPTY non-overlapping tabletop space! */
   public spawnRandomBlock(): void {
     if (this.phase !== 'playing') return;
-    if (this.blocks.length >= 16) {
-      this.spawnCallout('Penuh!', 'Maks 16 monster', 2.4, 1.5, 0, '#ffe170', '#5c3b09', 0.95);
+    this.sfx.unlock();
+
+    const blk = createRandomMonsterBlock(`blk_${this.idCounter++}`);
+    const mode = this.getLayoutMode();
+    const isPortrait = mode === 'mobile-portrait';
+    const spawnBounds = {
+      minX: isPortrait ? -6.2 : -6.6,
+      maxX: isPortrait ? 0.4 : 6.6,
+      minZ: isPortrait ? 2.4 : -3.4,
+      maxZ: isPortrait ? 7.8 : 4.2,
+      step: 0.72,
+      boardOriginX: BOARD_ORIGIN_X,
+      boardOriginZ: BOARD_ORIGIN_Z,
+      boardCols: this.levelDef.board.cols,
+      boardRows: this.levelDef.board.rows,
+      cellSize: CELL_SIZE,
+      binX: BIN_POS.x,
+      binZ: BIN_POS.z,
+      binClearance: 1.55,
+      margin: 0.25,
+    };
+
+    let spot = findEmptySpawnSpot(blk.cells, this.blocks, spawnBounds);
+    // If large polyomino didn't fit, gracefully try a compact 1x1 slime piece so players never get stuck!
+    if (!spot && blk.cells.length > 1) {
+      blk.cells = [{ x: 0, y: 0 }];
+      blk.cellColors = [blk.cellColors[0]];
+      spot = findEmptySpawnSpot(blk.cells, this.blocks, spawnBounds);
+    }
+
+    if (!spot) {
+      this.spawnBlocked = true;
+      this.sfx.playSpawnFull();
+      this.hintMessage = 'Ruang penuh! Hapus ke Tong Sisa atau Jahit balok dulu untuk tambah baru.';
+      this.hintTimer = 3.2;
+      this.spawnCallout('PENUH!', 'Hapus / Jahit dulu', 1.8, 1.5, 0, '#ffe170', '#5c3b09', 1.0);
+      this.emitSnapshot();
       return;
     }
-    this.sfx.unlock();
+
+    this.spawnBlocked = false;
     this.pushUndo();
-    const blk = createRandomMonsterBlock(`blk_${this.idCounter++}`);
-
-    // Pick a free spot in the tray area using real bounding-box overlap checks so blocks never stack!
-    const isPortrait = this.width < this.height * 0.92;
-    const newB = getBlockBounds(blk.cells);
-    const halfW = (newB.width * CELL_SIZE) / 2;
-    const halfH = (newB.height * CELL_SIZE) / 2;
-    const margin = 0.55;
-
-    let spawnX = isPortrait ? -2.2 : -1.2;
-    let spawnZ = isPortrait ? 3.2 : 3.1;
-    let bestPen = Infinity;
-
-    // Candidate grid positions covering open space around tray & below wooden board
-    const candidates: Array<[number, number]> = [];
-    if (isPortrait) {
-      for (let gz = 2.8; gz <= 6.8; gz += 0.85) {
-        for (let gx = -5.2; gx <= -0.6; gx += 0.85) {
-          candidates.push([gx, gz]);
-        }
-      }
-    } else {
-      for (let gz = -2.4; gz <= 3.6; gz += 0.85) {
-        for (let gx = -5.0; gx <= 4.4; gx += 0.85) {
-          // Keep newly spawned blocks clear of the wooden board footprint!
-          const inBoardX = gx + halfW > BOARD_ORIGIN_X - 0.5 && gx - halfW < BOARD_ORIGIN_X + this.levelDef.board.cols * CELL_SIZE + 0.5;
-          const inBoardZ = gz + halfH > BOARD_ORIGIN_Z - 0.5 && gz - halfH < BOARD_ORIGIN_Z + this.levelDef.board.rows * CELL_SIZE + 0.5;
-          if (!inBoardX || !inBoardZ) {
-            candidates.push([gx, gz]);
-          }
-        }
-      }
-    }
-
-    // Shuffle slightly so spawns feel organic & lively
-    for (let i = candidates.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
-    }
-
-    for (const [cx, cz] of candidates) {
-      let pen = 0;
-      for (const other of this.blocks) {
-        if (other.boardX !== null) continue;
-        const ob = getBlockBounds(other.cells);
-        const ox = (ob.width * CELL_SIZE) / 2;
-        const oz = (ob.height * CELL_SIZE) / 2;
-        const overlapX = Math.max(0, halfW + ox + margin - Math.abs(cx - other.worldX));
-        const overlapZ = Math.max(0, halfH + oz + margin - Math.abs(cz - other.worldY));
-        pen += overlapX * overlapZ;
-      }
-      // Slight penalty if near Scrap Bin
-      if (Math.hypot(cx - BIN_POS.x, cz - BIN_POS.z) < 1.65) pen += 10;
-      if (pen < bestPen) {
-        bestPen = pen;
-        spawnX = cx;
-        spawnZ = cz;
-        if (pen === 0) break;
-      }
-    }
-
-    blk.worldX = spawnX;
-    blk.worldY = spawnZ;
-    blk.renderX = spawnX;
-    blk.renderY = spawnZ;
-    blk.prevWorldX = spawnX;
-    blk.prevWorldY = spawnZ;
+    blk.worldX = spot.x;
+    blk.worldY = spot.z;
+    blk.renderX = spot.x;
+    blk.renderY = spot.z;
+    blk.prevWorldX = spot.x;
+    blk.prevWorldY = spot.z;
     blk.lift = 0.85;
     this.blocks.push(blk);
     this.getOrCreateBlockVisual(blk);
     this.triggerSquish(blk.id, 1.48, 4.2);
     this.selectedBlockId = blk.id;
     this.sfx.playSpawnBlock();
-    this.spawnBurst3D(spawnX, 0.75, spawnZ, MONSTER_PALETTES[blk.primaryColor].topLight, 12, 'spark');
-    this.spawnCallout('BARU!', 'Slime tambahan', spawnX, 1.35, spawnZ, '#ffffff', '#1b5e34', 0.95);
+    const themeLabel = blk.theme ? MONSTER_THEMES[blk.theme]?.label ?? 'Slime Baru' : 'Slime Baru';
+    this.spawnBurst3D(spot.x, 0.75, spot.z, MONSTER_PALETTES[blk.primaryColor].topLight, 12, 'spark');
+    this.spawnCallout('BARU!', themeLabel, spot.x, 1.35, spot.z, '#ffffff', '#1b5e34', 0.95);
     this.recomputeStitchSeams();
     this.emitSnapshot();
   }
@@ -1601,6 +1817,7 @@ export class Slime3DEngine {
         cells: b.cells.map((c) => ({ ...c })),
         cellColors: [...b.cellColors],
         stitchedEdges: b.stitchedEdges.map((e) => ({ ...e })),
+        cutEdges: b.cutEdges ? b.cutEdges.map((e) => ({ ...e })) : [],
       })),
       cuts: this.cuts,
       stitches: this.stitches,
@@ -1626,7 +1843,9 @@ export class Slime3DEngine {
       cells: b.cells.map((c) => ({ ...c })),
       cellColors: [...b.cellColors],
       stitchedEdges: b.stitchedEdges.map((e) => ({ ...e })),
+      cutEdges: b.cutEdges ? b.cutEdges.map((e) => ({ ...e })) : [],
     }));
+    this.spawnBlocked = false;
     this.cuts = prev.cuts;
     this.stitches = prev.stitches;
     this.frankensteins = prev.frankensteins;
@@ -1665,27 +1884,114 @@ export class Slime3DEngine {
     }
   }
 
+  private clearCutSlitMesh(): void {
+    if (this.cutSlitMesh) {
+      this.scene.remove(this.cutSlitMesh);
+      this.cutSlitMesh.geometry.dispose();
+      (this.cutSlitMesh.material as THREE.Material).dispose();
+      this.cutSlitMesh = null;
+    }
+  }
+
+  private updateCutSlitMesh(
+    lx: number,
+    lz: number,
+    floorY: number,
+    axis: 'vertical' | 'horizontal',
+    span: number,
+    frac: number,
+    bloodColorId: MonsterColorId
+  ): void {
+    if (frac <= 0.01) {
+      this.clearCutSlitMesh();
+      return;
+    }
+    const len = Math.max(0.06, span * Math.min(1, frac));
+    const startOff = -span * 0.5;
+    const midOff = startOff + len * 0.5;
+    const pal = MONSTER_PALETTES[bloodColorId];
+    if (!this.cutSlitMesh) {
+      this.cutSlitMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 0.038, 1),
+        new THREE.MeshPhysicalMaterial({
+          color: '#520914',
+          emissive: pal.blood,
+          emissiveIntensity: 0.22,
+          roughness: 0.12,
+          clearcoat: 0.9,
+        })
+      );
+      this.scene.add(this.cutSlitMesh);
+    }
+    this.cutSlitMesh.scale.set(axis === 'vertical' ? 0.105 : len, 1, axis === 'vertical' ? len : 0.105);
+    this.cutSlitMesh.position.set(
+      axis === 'vertical' ? lx : lx + midOff,
+      floorY + BLOCK_HEIGHT + 0.018,
+      axis === 'vertical' ? lz + midOff : lz
+    );
+  }
+
+  /** Unified hold-to-cut control invoked by pointer, keyboard, or HUD Tahan Potong button! */
+  public setHoldCut(holding: boolean): void {
+    if (holding) this.sfx.unlock();
+    if (this.cutPlan) {
+      const changed = this.cutHolding !== holding;
+      this.cutHolding = holding;
+      this.cutPlan.isSlicing = holding;
+      if (this.cutHasEnteredFlesh) {
+        this.sfx.updateMonsterScreamState(holding, this.cutPlan.progress);
+      }
+      if (changed) this.emitSnapshot();
+      return;
+    }
+    if (this.manualCutAnim) {
+      const changed = this.manualCutAnim.isHolding !== holding;
+      this.manualCutAnim.isHolding = holding;
+      if (this.manualCutAnim.hasEnteredFlesh) {
+        this.sfx.updateMonsterScreamState(holding, this.manualCutAnim.progress);
+      }
+      if (changed) this.emitSnapshot();
+    }
+  }
+
   public confirmCut(): void {
-    if (!this.cutPlan || this.cutAutoAnim) return;
-    this.sfx.unlock();
-    this.cutAutoAnim = true;
-    this.cutPlan.isSlicing = true;
+    this.setHoldCut(true);
   }
 
   public cancelCutMode(): void {
-    if (!this.cutPlan) return;
-    const block = this.blocks.find((b) => b.id === this.cutPlan!.blockId);
-    if (block) {
-      block.boardX = block.prevBoardX;
-      block.boardY = block.prevBoardY;
-      block.worldX = block.prevWorldX;
-      block.worldY = block.prevWorldY;
-      block.moodOverride = null;
-      block.moodTimer = 0;
+    if (!this.cutPlan && !this.manualCutAnim) return;
+    this.sfx.fadeOutMonsterScream(0.18);
+    this.clearCutSlitMesh();
+
+    if (this.cutPlan) {
+      const block = this.blocks.find((b) => b.id === this.cutPlan!.blockId);
+      if (block) {
+        block.boardX = block.prevBoardX;
+        block.boardY = block.prevBoardY;
+        block.worldX = block.prevWorldX;
+        block.worldY = block.prevWorldY;
+        block.moodOverride = null;
+        block.moodTimer = 0;
+      }
+      this.cutPlan = null;
+      this.cutAutoAnim = false;
+      this.cutHolding = false;
+      this.cutHasEnteredFlesh = false;
+      this.cutOozeTimer = 0;
+      this.cutBladeStained = false;
     }
-    this.cutPlan = null;
-    this.cutAutoAnim = false;
+
+    if (this.manualCutAnim) {
+      const block = this.blocks.find((b) => b.id === this.manualCutAnim!.blockId);
+      if (block) {
+        block.moodOverride = null;
+        block.moodTimer = 0;
+      }
+      this.manualCutAnim = null;
+    }
+
     this.scissorsGroup.visible = false;
+    this.knifeGroup.visible = false;
     if (this.cutLineMesh) {
       this.scene.remove(this.cutLineMesh);
       this.cutLineMesh = null;
@@ -1758,7 +2064,7 @@ export class Slime3DEngine {
     }
     if (e.key === 'Escape' || e.key.toLowerCase() === 'p') {
       e.preventDefault();
-      if (this.cutPlan) this.cancelCutMode();
+      if (this.cutPlan || this.manualCutAnim) this.cancelCutMode();
       else this.togglePause();
       return;
     }
@@ -1767,9 +2073,9 @@ export class Slime3DEngine {
       return;
     }
     if (this.phase !== 'playing') return;
-    if (this.cutPlan && (e.key === 'Enter' || e.key === ' ')) {
+    if ((this.cutPlan || this.manualCutAnim) && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
-      this.confirmCut();
+      if (!e.repeat) this.setHoldCut(true);
       return;
     }
     const k = e.key.toLowerCase();
@@ -1781,16 +2087,22 @@ export class Slime3DEngine {
     else if (k === 'h') this.triggerHint();
   }
 
+  private handleKeyUp(e: KeyboardEvent): void {
+    if ((this.cutPlan || this.manualCutAnim) && (e.key === 'Enter' || e.key === ' ')) {
+      this.setHoldCut(false);
+    }
+  }
+
   private handlePointerDown(e: PointerEvent): void {
     if (e.button === 2) return;
     this.sfx.unlock();
     this.updateRayFromEvent(e);
 
-    if (this.phase !== 'playing' || this.stitchAnim || this.manualCutAnim) return;
+    if (this.phase !== 'playing' || this.stitchAnim) return;
 
-    if (this.cutPlan) {
-      this.cutPlan.isSlicing = true;
-      this.cutAutoAnim = true;
+    // Holding anywhere on canvas during an active cut session advances the blade!
+    if (this.cutPlan || this.manualCutAnim) {
+      this.setHoldCut(true);
       return;
     }
 
@@ -1807,7 +2119,7 @@ export class Slime3DEngine {
       if (hit && hit.cells.length >= 2) {
         const line = this.findClosestCutLineOnBlock(hit, this.pointerWorld.x, this.pointerWorld.z);
         if (line) {
-          this.startManualCutAnimation(hit, line);
+          this.startManualCutAnimation(hit, line, true);
           return;
         }
       }
@@ -1866,6 +2178,9 @@ export class Slime3DEngine {
   }
 
   private handlePointerUp(): void {
+    if (this.cutPlan || this.manualCutAnim) {
+      this.setHoldCut(false);
+    }
     if (!this.draggingBlockId) return;
     const blk = this.blocks.find((b) => b.id === this.draggingBlockId);
     this.draggingBlockId = null;
@@ -1877,6 +2192,7 @@ export class Slime3DEngine {
       this.overBin = false;
       this.pushUndo();
       this.blocks = this.blocks.filter((b) => b.id !== blk.id);
+      this.spawnBlocked = false;
       this.removeStaleVisuals();
       this.spawnBurst3D(BIN_POS.x, 0.8, BIN_POS.z, MONSTER_PALETTES[blk.primaryColor].top, 14, 'slime');
       this.spawnCallout('Daur Ulang!', 'Sisa dibersihkan', BIN_POS.x, 1.35, BIN_POS.z, '#ffffff', '#226139', 0.9);
@@ -1899,6 +2215,7 @@ export class Slime3DEngine {
         blk.boardY = gridPos.y;
         blk.worldX = snapped.x;
         blk.worldY = snapped.z;
+        this.spawnBlocked = false;
         this.triggerSquish(blk.id, 0.62, -4.2);
         this.score += 15;
         this.sfx.playSnap(true);
@@ -2019,7 +2336,8 @@ export class Slime3DEngine {
     blk.worldY = snapped.z;
     blk.renderX = snapped.x;
     blk.renderY = snapped.z;
-    blk.moodOverride = 'panic';
+    // Stay calm/curious BEFORE the blade actually touches flesh!
+    blk.moodOverride = 'curious';
     blk.moodTimer = 999;
 
     this.cutPlan = {
@@ -2032,6 +2350,11 @@ export class Slime3DEngine {
       isSlicing: false,
     };
     this.cutAutoAnim = false;
+    this.cutHolding = false;
+    this.cutHasEnteredFlesh = false;
+    this.cutOozeTimer = 0;
+    this.cutBladeStained = false;
+    this.clearCutSlitMesh();
 
     // Glowing crimson 3D cut guide bar
     const bounds = getBlockBounds(blk.cells);
@@ -2049,18 +2372,23 @@ export class Slime3DEngine {
       line.axis === 'horizontal'
         ? blk.worldY - (bounds.height / 2) * CELL_SIZE + line.index * CELL_SIZE
         : blk.worldY;
-    this.cutLineMesh.position.set(lx, BLOCK_HEIGHT + 0.14, lz);
+    this.cutLineMesh.position.set(lx, 0.14 + BLOCK_HEIGHT + 0.12, lz);
     this.scene.add(this.cutLineMesh);
 
+    const span = (line.axis === 'vertical' ? bounds.height : bounds.width) * CELL_SIZE;
     this.scissorsGroup.visible = true;
-    this.scissorsGroup.position.set(lx, BLOCK_HEIGHT + 0.25, lz);
-    this.scissorsGroup.rotation.y = line.axis === 'vertical' ? Math.PI / 2 : 0;
+    this.knifeGroup.visible = false;
+    this.scissorsGroup.position.set(
+      line.axis === 'vertical' ? lx : lx - span * 0.5 - 0.55,
+      0.14 + BLOCK_HEIGHT + 0.62,
+      line.axis === 'vertical' ? lz - span * 0.5 - 0.55 : lz
+    );
+    this.scissorsGroup.rotation.set(0, line.axis === 'vertical' ? -Math.PI / 2 : 0, -0.28);
 
-    // Smooth dramatic close-up zoom!
-    this.camPosTarget.set(blk.worldX + 0.6, 5.4, blk.worldY + 4.2);
-    this.camLookTarget.set(blk.worldX, 0.2, blk.worldY);
-    this.trauma = 0.22;
-    this.sfx.playPanic();
+    // Smooth dramatic close-up zoom keeping BOTH crying halves fully visible!
+    this.camPosTarget.set(blk.worldX + 0.55, 5.2, blk.worldY + 4.5);
+    this.camLookTarget.set(blk.worldX, 0.25, blk.worldY);
+    this.trauma = 0.1;
     this.emitSnapshot();
   }
 
@@ -2074,7 +2402,8 @@ export class Slime3DEngine {
     const evalRes = evaluateDropOnBoard(this.levelDef.board, this.blocks, blk, plan.dropBoardX, plan.dropBoardY);
     const sliced = sliceCellsByKeepMask(blk.cells, blk.cellColors, blk.stitchedEdges, evalRes.keepMask);
 
-    this.spawnSlimeSplatter3D(blk.worldX, blk.worldY, blk.primaryColor, 18);
+    this.spawnSlimeSplatter3D(blk.worldX, blk.worldY, blk.primaryColor, 20);
+    this.stainBlade(this.cutTool, blk.primaryColor);
 
     // Nearby blocks flinch & jiggle!
     for (const nb of this.blocks) {
@@ -2098,6 +2427,8 @@ export class Slime3DEngine {
         cells: k.cells,
         cellColors: k.cellColors,
         primaryColor: computePrimaryColor(k.cellColors),
+        theme: blk.theme ?? 'plain',
+        variant: blk.variant ?? 0,
         boardX: bx,
         boardY: by,
         worldX: wp.x,
@@ -2106,9 +2437,11 @@ export class Slime3DEngine {
         renderY: wp.z,
         lift: 0,
         stitchedEdges: k.stitchedEdges,
+        cutEdges: buildNewCutEdges(blk.cells, blk.cellColors, k.shiftX, k.shiftY, k.cells, blk.cutEdges),
+        traumatized: true,
         isFrankenstein: isMultiColor(k.cellColors),
-        seed: Math.floor(Math.random() * 999),
-        moodOverride: 'wince',
+        seed: (blk.seed + 31) % 9999,
+        moodOverride: 'panic',
         moodTimer: 1.4,
         scaleX: 1,
         scaleY: 1,
@@ -2132,6 +2465,8 @@ export class Slime3DEngine {
         cells: rem.cells,
         cellColors: rem.cellColors,
         primaryColor: computePrimaryColor(rem.cellColors),
+        theme: blk.theme ?? 'plain',
+        variant: blk.variant ?? 0,
         boardX: null,
         boardY: null,
         worldX: tx,
@@ -2140,10 +2475,12 @@ export class Slime3DEngine {
         renderY: blk.worldY,
         lift: 0.6,
         stitchedEdges: rem.stitchedEdges,
+        cutEdges: buildNewCutEdges(blk.cells, blk.cellColors, rem.shiftX, rem.shiftY, rem.cells, blk.cutEdges),
+        traumatized: true,
         isFrankenstein: isMultiColor(rem.cellColors),
-        seed: Math.floor(Math.random() * 999),
-        moodOverride: 'wince',
-        moodTimer: 1.9,
+        seed: (blk.seed + (idx + 2) * 31) % 9999,
+        moodOverride: 'panic',
+        moodTimer: 1.85,
         scaleX: 1,
         scaleY: 1,
         wiggle: 0,
@@ -2161,11 +2498,18 @@ export class Slime3DEngine {
     this.score += 35;
     this.hitstopTimer = 0.055;
     this.trauma = 0.52;
+    this.postCutZoomTimer = 0.85;
     this.sfx.playCutSlice();
+    this.sfx.fadeOutMonsterScream(0.42);
     this.spawnCallout('KRESS!', 'Slime terpotong', blk.worldX, 1.35, blk.worldY, '#ffe97a', '#6e2309', 1.15);
 
     this.cutPlan = null;
     this.cutAutoAnim = false;
+    this.cutHolding = false;
+    this.cutHasEnteredFlesh = false;
+    this.cutOozeTimer = 0;
+    this.cutBladeStained = false;
+    this.clearCutSlitMesh();
     this.scissorsGroup.visible = false;
     this.knifeGroup.visible = false;
     if (this.cutLineMesh) {
@@ -2215,11 +2559,12 @@ export class Slime3DEngine {
     }
   }
 
-  private startManualCutAnimation(blk: MonsterBlock, line: CutLine): void {
+  private startManualCutAnimation(blk: MonsterBlock, line: CutLine, startHolding = false): void {
     this.cutPreviewGroup.clear();
-    blk.moodOverride = 'panic';
-    blk.moodTimer = 1.2;
-    this.sfx.playPanic();
+    // Do NOT scream/cry/bleed before blade physically reaches flesh!
+    blk.moodOverride = 'curious';
+    blk.moodTimer = 999;
+    this.clearCutSlitMesh();
 
     const bounds = getBlockBounds(blk.cells);
     const lx =
@@ -2230,22 +2575,42 @@ export class Slime3DEngine {
       line.axis === 'horizontal'
         ? blk.worldY - (bounds.height / 2) * CELL_SIZE + line.index * CELL_SIZE
         : blk.worldY;
+    const span = (line.axis === 'vertical' ? bounds.height : bounds.width) * CELL_SIZE;
+    const floorY = blk.boardX !== null ? 0.14 : 0;
 
     const toolGroup = this.cutTool === 'knife' ? this.knifeGroup : this.scissorsGroup;
     toolGroup.visible = true;
-    toolGroup.position.set(lx, BLOCK_HEIGHT + 0.5, lz);
-    toolGroup.rotation.set(0, line.axis === 'vertical' ? Math.PI / 2 : 0, 0);
+    (this.cutTool === 'knife' ? this.scissorsGroup : this.knifeGroup).visible = false;
+    toolGroup.position.set(
+      line.axis === 'vertical' ? lx : lx - span * 0.5 - 0.55,
+      floorY + BLOCK_HEIGHT + 0.62,
+      line.axis === 'vertical' ? lz - span * 0.5 - 0.55 : lz
+    );
+    toolGroup.rotation.set(0, line.axis === 'vertical' ? -Math.PI / 2 : 0, -0.26);
+
+    const contactThreshold = this.cutTechnique === 'chop' ? 0.26 : 0.08;
+    const duration =
+      this.cutTechnique === 'chop' ? 0.85 : this.cutTechnique === 'slice' ? 1.45 : 1.65;
 
     this.manualCutAnim = {
       blockId: blk.id,
       line,
       progress: 0,
-      duration: this.cutTechnique === 'chop' ? 0.34 : 0.44,
+      duration,
+      contactThreshold,
+      hasEnteredFlesh: false,
+      isHolding: startHolding,
+      oozeTimer: 0,
       lastSnipIdx: -1,
+      bladeStained: false,
       tool: this.cutTool,
       technique: this.cutTechnique,
       committed: false,
     };
+    // Dramatic close-up zoom framing the crying face & vertical blade cleanly!
+    this.camPosTarget.set(lx + 0.85, 5.4, lz + 4.35);
+    this.camLookTarget.set(lx, 0.35, lz);
+    this.emitSnapshot();
   }
 
   private findClosestCutLineOnBlock(blk: MonsterBlock, wx: number, wz: number): CutLine | null {
@@ -2271,7 +2636,10 @@ export class Slime3DEngine {
 
   private performManualCut(blk: MonsterBlock, line: CutLine, technique: CutTechnique = this.cutTechnique): void {
     const parts = sliceBlockAlongLine(blk, line);
-    if (parts.length < 2) return;
+    if (parts.length < 2) {
+      this.sfx.fadeOutMonsterScream(0.2);
+      return;
+    }
 
     this.pushUndo();
     const bounds = getBlockBounds(blk.cells);
@@ -2280,8 +2648,9 @@ export class Slime3DEngine {
     const cutX = line.axis === 'vertical' ? ox + line.index * CELL_SIZE : blk.worldX;
     const cutZ = line.axis === 'horizontal' ? oz + line.index * CELL_SIZE : blk.worldY;
 
-    const stainCount = technique === 'chop' ? 24 : technique === 'slice' ? 18 : 16;
+    const stainCount = technique === 'chop' ? 28 : technique === 'slice' ? 22 : 18;
     this.spawnSlimeSplatter3D(cutX, cutZ, blk.primaryColor, stainCount, line.axis);
+    this.stainBlade(technique === 'snip' ? 'scissors' : 'knife', blk.primaryColor);
     if (technique === 'chop') {
       this.sfx.playKnifeChop();
       this.hitstopTimer = 0.065;
@@ -2295,13 +2664,17 @@ export class Slime3DEngine {
       this.hitstopTimer = 0.048;
       this.trauma = 0.38;
     }
+    // Scream subsides naturally right as the cut finishes!
+    this.sfx.fadeOutMonsterScream(0.42);
+    this.clearCutSlitMesh();
+    this.postCutZoomTimer = 0.85;
 
     this.blocks = this.blocks.filter((b) => b.id !== blk.id);
     this.removeStaleVisuals();
 
-    parts.forEach((p) => {
+    parts.forEach((p, idx) => {
       const pb = getBlockBounds(p.cells);
-      const push = p.side === 'a' ? -0.38 : 0.38;
+      const push = p.side === 'a' ? -0.58 : 0.58;
       const wx = ox + (p.shiftX + pb.width / 2) * CELL_SIZE + (line.axis === 'vertical' ? push : 0);
       const wz = oz + (p.shiftY + pb.height / 2) * CELL_SIZE + (line.axis === 'horizontal' ? push : 0);
       const nb: MonsterBlock = {
@@ -2319,10 +2692,12 @@ export class Slime3DEngine {
         renderY: blk.worldY,
         lift: 0.25,
         stitchedEdges: p.stitchedEdges,
+        cutEdges: buildNewCutEdges(blk.cells, blk.cellColors, p.shiftX, p.shiftY, p.cells, blk.cutEdges),
+        traumatized: true,
         isFrankenstein: isMultiColor(p.cellColors),
-        seed: Math.floor(Math.random() * 999),
-        moodOverride: 'wince',
-        moodTimer: 1.5,
+        seed: (blk.seed + idx * 31) % 9999,
+        moodOverride: 'panic',
+        moodTimer: 1.65,
         scaleX: 1,
         scaleY: 1,
         wiggle: 0,
@@ -2339,7 +2714,7 @@ export class Slime3DEngine {
     this.cuts += 1;
     this.score += technique === 'chop' ? 40 : 30;
     const label = technique === 'chop' ? 'PRAAK!' : technique === 'slice' ? 'SRIITT!' : 'KRESS!';
-    this.spawnCallout(label, undefined, cutX, 1.35, cutZ, '#ffe97a', '#6e2309', 1.05);
+    this.spawnCallout(label, 'Aduh sakit!', cutX, 1.35, cutZ, '#ffe97a', '#6e2309', 1.1);
     this.recomputeStitchSeams();
     this.renderStitchSeamVisuals();
     this.emitSnapshot();
@@ -2494,6 +2869,7 @@ export class Slime3DEngine {
     merged.renderY = merged.worldY;
 
     this.blocks = this.blocks.filter((blk) => blk.id !== a.id && blk.id !== b.id);
+    this.spawnBlocked = false;
     this.removeStaleVisuals();
     this.blocks.push(merged);
     this.getOrCreateBlockVisual(merged);
@@ -2743,42 +3119,117 @@ export class Slime3DEngine {
       }
     }
 
-    // Animate 3D scissors or knife in Overlap Cut Mode
+    // Animate interactive HOLD-TO-CUT Overlap Cut Mode (blade freezes mid-cut on release, screaming & bleeding!)
     if (this.cutPlan) {
-      const snip = this.cutAutoAnim
-        ? Math.abs(Math.sin(this.time * 28)) * 0.42
-        : 0.24 + Math.sin(this.time * 5.2) * 0.12;
-      const bA = this.scissorsGroup.getObjectByName('bladeA');
-      const bB = this.scissorsGroup.getObjectByName('bladeB');
-      if (bA && bB) {
-        bA.rotation.y = snip;
-        bB.rotation.y = -snip;
+      const plan = this.cutPlan;
+      const blk = this.blocks.find((b) => b.id === plan.blockId);
+      const holding = this.cutHolding;
+      if (holding) {
+        plan.progress = Math.min(1, plan.progress + dt / 1.65);
       }
-      if (this.cutAutoAnim) {
-        this.cutPlan.progress += dt * 2.35;
-        const blk = this.blocks.find((b) => b.id === this.cutPlan!.blockId);
-        if (blk) {
-          const primary = this.cutPlan.lines[0];
-          const b = getBlockBounds(blk.cells);
-          const span = (primary.axis === 'vertical' ? b.height : b.width) * CELL_SIZE;
-          const off = (this.cutPlan.progress - 0.5) * span;
-          if (primary.axis === 'vertical') {
-            this.scissorsGroup.position.z = blk.worldY + off;
-          } else {
-            this.scissorsGroup.position.x = blk.worldX + off;
+      const p = plan.progress;
+      const contactThreshold = 0.08;
+
+      if (blk) {
+        const primary = plan.lines[0];
+        const b = getBlockBounds(blk.cells);
+        const lx =
+          primary.axis === 'vertical'
+            ? blk.worldX - (b.width / 2) * CELL_SIZE + primary.index * CELL_SIZE
+            : blk.worldX;
+        const lz =
+          primary.axis === 'horizontal'
+            ? blk.worldY - (b.height / 2) * CELL_SIZE + primary.index * CELL_SIZE
+            : blk.worldY;
+        const span = (primary.axis === 'vertical' ? b.height : b.width) * CELL_SIZE;
+        const floorY = 0.14;
+
+        // Gate scream, panic crying face, tears, and colored blood strictly to blade CONTACT!
+        if (p >= contactThreshold && !this.cutHasEnteredFlesh) {
+          this.cutHasEnteredFlesh = true;
+          blk.moodOverride = 'panic';
+          blk.moodTimer = 999;
+          this.sfx.startMonsterScream();
+          this.sfx.playScissorSnipTick();
+          if (!this.cutBladeStained) {
+            this.cutBladeStained = true;
+            this.stainBlade('scissors', blk.primaryColor);
+          }
+          const contactOff = (p - 0.5) * span;
+          this.spawnBurst3D(
+            lx + (primary.axis === 'horizontal' ? contactOff : 0),
+            floorY + BLOCK_HEIGHT + 0.14,
+            lz + (primary.axis === 'vertical' ? contactOff : 0),
+            MONSTER_PALETTES[blk.primaryColor].blood,
+            7,
+            'slime'
+          );
+          this.emitSnapshot();
+        }
+
+        const snip = this.cutHasEnteredFlesh
+          ? holding
+            ? Math.abs(Math.sin(this.time * 18)) * 0.44
+            : 0.12 + Math.sin(this.time * 22) * 0.04
+          : 0.24 + Math.sin(this.time * 4.2) * 0.08;
+        const bA = this.scissorsGroup.getObjectByName('bladeA');
+        const bB = this.scissorsGroup.getObjectByName('bladeB');
+        if (bA && bB) {
+          bA.rotation.z = snip;
+          bB.rotation.z = -snip;
+        }
+
+        const sliceFrac = Math.max(0, (p - contactThreshold) / (1 - contactThreshold));
+        const bladeOff =
+          p < contactThreshold
+            ? -span * 0.5 - 0.55 + (p / contactThreshold) * 0.16
+            : (sliceFrac - 0.5) * span - 0.39;
+        const jitter = this.cutHasEnteredFlesh && !holding ? Math.sin(this.time * 42) * 0.022 : 0;
+        this.scissorsGroup.position.set(
+          primary.axis === 'vertical' ? lx + jitter : lx + bladeOff,
+          floorY + BLOCK_HEIGHT + (p < contactThreshold ? 0.62 - (p / contactThreshold) * 0.18 : 0.44 - sliceFrac * 0.22),
+          primary.axis === 'vertical' ? lz + bladeOff : lz + jitter
+        );
+        this.scissorsGroup.rotation.set(0, primary.axis === 'vertical' ? -Math.PI / 2 : 0, -0.26);
+
+        if (this.cutHasEnteredFlesh) {
+          this.updateCutSlitMesh(lx, lz, floorY, primary.axis, span, sliceFrac, blk.primaryColor);
+          this.sfx.updateMonsterScreamState(holding, p);
+          this.cutOozeTimer += dt;
+          const oozeInterval = holding ? 0.24 : 0.42;
+          if (this.cutOozeTimer >= oozeInterval) {
+            this.cutOozeTimer = 0;
+            this.spawnBurst3D(
+              lx + (primary.axis === 'horizontal' ? (sliceFrac - 0.5) * span : 0),
+              floorY + BLOCK_HEIGHT + 0.14,
+              lz + (primary.axis === 'vertical' ? (sliceFrac - 0.5) * span : 0),
+              MONSTER_PALETTES[blk.primaryColor].blood,
+              holding ? 4 : 3,
+              'slime'
+            );
+            this.trauma = Math.max(this.trauma, holding ? 0.16 : 0.1);
+            if (holding) this.sfx.playScissorSnipTick();
           }
         }
-        if (this.cutPlan.progress >= 1) {
+
+        if (this.time - this.lastCutEmit > 0.08 && holding) {
+          this.lastCutEmit = this.time;
+          this.emitSnapshot();
+        }
+        if (plan.progress >= 1) {
           this.completeOverlapCut();
         }
       }
     }
 
-    // Animate 3D Scissors (Snip) / Knife (Slice or Chop) during Manual Cut!
+    // Animate interactive HOLD-TO-CUT Manual Cut (Scissors Jepit / Knife Iris / Knife Tebas)!
     if (this.manualCutAnim) {
       const anim = this.manualCutAnim;
-      anim.progress += dt / anim.duration;
-      const p = Math.min(1, anim.progress);
+      const holding = anim.isHolding;
+      if (holding) {
+        anim.progress = Math.min(1, anim.progress + dt / anim.duration);
+      }
+      const p = anim.progress;
       const blk = this.blocks.find((b) => b.id === anim.blockId);
       if (blk) {
         const b = getBlockBounds(blk.cells);
@@ -2792,57 +3243,144 @@ export class Slime3DEngine {
             : blk.worldY;
         const span = (anim.line.axis === 'vertical' ? b.height : b.width) * CELL_SIZE;
         const floorY = blk.boardX !== null ? 0.14 : 0;
+        const sliceFrac = Math.max(0, (p - anim.contactThreshold) / (1 - anim.contactThreshold));
+
+        // Gate scream, crying face, waterfall tears & colored blood strictly to BLADE CONTACT!
+        if (p >= anim.contactThreshold && !anim.hasEnteredFlesh) {
+          anim.hasEnteredFlesh = true;
+          blk.moodOverride = 'panic';
+          blk.moodTimer = 999;
+          this.sfx.startMonsterScream();
+          if (anim.tool === 'scissors') this.sfx.playScissorSnipTick();
+          else this.sfx.playSquishPoke();
+          if (!anim.bladeStained) {
+            anim.bladeStained = true;
+            this.stainBlade(anim.tool, blk.primaryColor);
+          }
+          const contactOff = (sliceFrac - 0.5) * span;
+          this.spawnBurst3D(
+            lx + (anim.line.axis === 'horizontal' ? contactOff : 0),
+            floorY + BLOCK_HEIGHT + 0.15,
+            lz + (anim.line.axis === 'vertical' ? contactOff : 0),
+            MONSTER_PALETTES[blk.primaryColor].blood,
+            7,
+            'slime'
+          );
+          this.emitSnapshot();
+        }
+
+        const jitter = anim.hasEnteredFlesh && !holding ? Math.sin(this.time * 42) * 0.022 : 0;
 
         if (anim.tool === 'scissors') {
           this.scissorsGroup.visible = true;
           this.knifeGroup.visible = false;
-          const snip = Math.abs(Math.sin(p * Math.PI * 6)) * 0.45;
+          const snip = anim.hasEnteredFlesh
+            ? holding
+              ? Math.abs(Math.sin(sliceFrac * Math.PI * 6)) * 0.46
+              : 0.12 + Math.sin(this.time * 22) * 0.04
+            : 0.24 + Math.sin(this.time * 4.2) * 0.08;
           const bA = this.scissorsGroup.getObjectByName('bladeA');
           const bB = this.scissorsGroup.getObjectByName('bladeB');
           if (bA && bB) {
-            bA.rotation.y = snip;
-            bB.rotation.y = -snip;
+            bA.rotation.z = snip;
+            bB.rotation.z = -snip;
           }
-          const off = (p - 0.5) * span;
+          const off =
+            p < anim.contactThreshold
+              ? -span * 0.5 - 0.55 + (p / anim.contactThreshold) * 0.16
+              : (sliceFrac - 0.5) * span - 0.39;
           this.scissorsGroup.position.set(
-            anim.line.axis === 'vertical' ? lx : lx + off,
-            floorY + BLOCK_HEIGHT + 0.25,
-            anim.line.axis === 'vertical' ? lz + off : lz
+            anim.line.axis === 'vertical' ? lx + jitter : lx + off,
+            floorY + BLOCK_HEIGHT + (p < anim.contactThreshold ? 0.62 - (p / anim.contactThreshold) * 0.18 : 0.44 - sliceFrac * 0.22),
+            anim.line.axis === 'vertical' ? lz + off : lz + jitter
           );
-          const snipIdx = Math.floor(p * 3);
-          if (snipIdx > anim.lastSnipIdx && snipIdx < 3) {
-            anim.lastSnipIdx = snipIdx;
-            this.sfx.playScissorSnipTick();
-            this.spawnBurst3D(this.scissorsGroup.position.x, floorY + BLOCK_HEIGHT + 0.12, this.scissorsGroup.position.z, MONSTER_PALETTES[blk.primaryColor].blood, 4, 'slime');
-          }
+          this.scissorsGroup.rotation.set(0, anim.line.axis === 'vertical' ? -Math.PI / 2 : 0, -0.26);
         } else {
           this.scissorsGroup.visible = false;
           this.knifeGroup.visible = true;
           if (anim.technique === 'chop') {
-            // Raise high then smash straight down swiftly!
-            const y = p < 0.45 ? floorY + BLOCK_HEIGHT + 0.4 + p * 3.8 : floorY + BLOCK_HEIGHT + 2.1 - ((p - 0.45) / 0.55) * 1.95;
-            this.knifeGroup.position.set(lx, y, lz);
-            this.knifeGroup.rotation.set(0, anim.line.axis === 'vertical' ? Math.PI / 2 : 0, p < 0.45 ? 0.35 : -0.1);
-          } else {
-            // Smooth tilted chef-knife glide slice along the grid line!
-            const off = (p - 0.5) * (span + 0.7);
+            // Raise knife high silently while p < contactThreshold, then cleave cleanly down through slime!
+            const y =
+              p < anim.contactThreshold
+                ? floorY + BLOCK_HEIGHT + 0.62 + (p / anim.contactThreshold) * 1.35
+                : floorY + BLOCK_HEIGHT + 0.45 - sliceFrac * (BLOCK_HEIGHT + 0.28);
             this.knifeGroup.position.set(
-              anim.line.axis === 'vertical' ? lx : lx + off,
-              floorY + BLOCK_HEIGHT + 0.2 + Math.sin(p * Math.PI) * -0.08,
-              anim.line.axis === 'vertical' ? lz + off : lz
+              anim.line.axis === 'vertical' ? lx + jitter : lx - 0.48,
+              y,
+              anim.line.axis === 'vertical' ? lz - 0.48 : lz + jitter
             );
-            this.knifeGroup.rotation.set(0, anim.line.axis === 'vertical' ? Math.PI / 2 : 0, -0.22);
+            this.knifeGroup.rotation.set(
+              0,
+              anim.line.axis === 'vertical' ? -Math.PI / 2 : 0,
+              p < anim.contactThreshold ? 0.24 : -0.05
+            );
+          } else {
+            // Smooth tilted upright chef-knife glide straight down the grid line!
+            const off =
+              p < anim.contactThreshold
+                ? -span * 0.5 - 0.55 + (p / anim.contactThreshold) * 0.16
+                : (sliceFrac - 0.5) * (span + 0.3) - 0.42;
+            this.knifeGroup.position.set(
+              anim.line.axis === 'vertical' ? lx + jitter : lx + off,
+              floorY + BLOCK_HEIGHT + (p < anim.contactThreshold ? 0.56 - (p / anim.contactThreshold) * 0.18 : 0.36 - Math.sin(sliceFrac * Math.PI) * 0.2),
+              anim.line.axis === 'vertical' ? lz + off : lz + jitter
+            );
+            this.knifeGroup.rotation.set(0, anim.line.axis === 'vertical' ? -Math.PI / 2 : 0, -0.18);
           }
+        }
+
+        if (anim.hasEnteredFlesh) {
+          this.updateCutSlitMesh(
+            lx,
+            lz,
+            floorY,
+            anim.line.axis,
+            span,
+            anim.technique === 'chop' ? Math.min(1, sliceFrac * 1.15) : sliceFrac,
+            blk.primaryColor
+          );
+          this.sfx.updateMonsterScreamState(holding, p);
+
+          anim.oozeTimer += dt;
+          const oozeInterval = holding ? 0.24 : 0.42;
+          if (anim.oozeTimer >= oozeInterval) {
+            anim.oozeTimer = 0;
+            const dropOff = anim.technique === 'chop' ? (Math.random() - 0.5) * span * 0.65 : (sliceFrac - 0.5) * span;
+            this.spawnBurst3D(
+              lx + (anim.line.axis === 'horizontal' ? dropOff : 0),
+              floorY + BLOCK_HEIGHT + 0.16,
+              lz + (anim.line.axis === 'vertical' ? dropOff : 0),
+              MONSTER_PALETTES[blk.primaryColor].blood,
+              holding ? 4 : 3,
+              'slime'
+            );
+            this.trauma = Math.max(this.trauma, holding ? 0.18 : 0.1);
+            if (holding && anim.tool === 'scissors') {
+              const snipIdx = Math.floor(sliceFrac * 4);
+              if (snipIdx > anim.lastSnipIdx) {
+                anim.lastSnipIdx = snipIdx;
+                this.sfx.playScissorSnipTick();
+              }
+            }
+          }
+        }
+
+        if (this.time - this.lastCutEmit > 0.08 && holding) {
+          this.lastCutEmit = this.time;
+          this.emitSnapshot();
         }
 
         if (anim.progress >= 1 && !anim.committed) {
           anim.committed = true;
           this.scissorsGroup.visible = false;
           this.knifeGroup.visible = false;
+          this.clearCutSlitMesh();
           this.manualCutAnim = null;
           this.performManualCut(blk, anim.line, anim.technique);
         }
       } else {
+        this.sfx.fadeOutMonsterScream(0.18);
+        this.clearCutSlitMesh();
         this.scissorsGroup.visible = false;
         this.knifeGroup.visible = false;
         this.manualCutAnim = null;
@@ -2908,8 +3446,9 @@ export class Slime3DEngine {
       vis.tiltZ += (tZ - vis.tiltZ) * posEase;
 
       const isPanic =
-        this.cutPlan?.blockId === blk.id || this.manualCutAnim?.blockId === blk.id;
-      const shakeX = isPanic ? Math.sin(this.time * 56) * 0.065 : 0;
+        (this.cutPlan?.blockId === blk.id && this.cutHasEnteredFlesh) ||
+        (this.manualCutAnim?.blockId === blk.id && this.manualCutAnim.hasEnteredFlesh);
+      const shakeX = isPanic ? Math.sin(this.time * 56) * 0.068 : 0;
       vis.group.position.set(blk.renderX + shakeX, baseFloorY, blk.renderY);
       vis.bodyGroup.position.y = blk.lift;
       vis.bodyGroup.scale.set(sXZ, sY, sXZ);
@@ -2931,26 +3470,39 @@ export class Slime3DEngine {
         if (blk.moodTimer <= 0) blk.moodOverride = null;
       }
 
-      // Mood faces
+      if (this.postCutZoomTimer > 0 && !this.cutPlan && !this.manualCutAnim) {
+        this.postCutZoomTimer -= dt;
+        if (this.postCutZoomTimer <= 0) {
+          this.updateCameraHome();
+        }
+      }
+
+      // Mood faces: cut monsters scream during/right after slice, then stay sad permanently until victory!
       const mood: FaceMood = isPanic
         ? 'panic'
-        : blk.moodOverride && blk.moodTimer > 0
-        ? blk.moodOverride
         : this.victoryPulse > 0
         ? 'celebrate'
+        : blk.moodOverride && blk.moodTimer > 0
+        ? blk.moodOverride
+        : blk.traumatized
+        ? 'sad'
         : blk.isFrankenstein
         ? 'frankenstein'
         : 'happy';
       const showPanic = mood === 'panic' || mood === 'wince';
-      const showFrank = !showPanic && mood === 'frankenstein';
-      vis.happyFace.visible = !showPanic && !showFrank;
+      const showSad = !showPanic && mood === 'sad';
+      const showFrank = !showPanic && !showSad && mood === 'frankenstein';
+      vis.happyFace.visible = !showPanic && !showSad && !showFrank;
       vis.panicFace.visible = showPanic;
+      vis.sadFace.visible = showSad;
       vis.frankFace.visible = showFrank;
 
-      // Waving stubby slime arms!
+      // Waving stubby slime arms (slumped when sad/gloomy!)
       const wave =
         mood === 'panic'
           ? Math.sin(this.time * 24 + blk.seed) * 0.75 + 0.65
+          : mood === 'sad'
+          ? -0.28 + Math.sin(this.time * 1.8 + blk.seed) * 0.06
           : mood === 'celebrate'
           ? Math.sin(this.time * 12 + blk.seed) * 0.55 + 0.55
           : Math.sin(this.time * 3.2 + blk.seed) * 0.22;
@@ -3091,14 +3643,21 @@ export class Slime3DEngine {
       canUndo: this.undoStack.length > 0 || this.cutPlan !== null,
       canRotate: this.selectedBlockId !== null || this.blocks.some((b) => b.boardX === null),
       inCutMode: this.cutPlan !== null,
-      cutSource: this.cutPlan?.source ?? null,
+      cutSource: this.cutPlan?.source ?? (this.manualCutAnim ? 'manual' : null),
       cutTool: this.cutTool,
       cutTechnique: this.cutTechnique,
+      cutActive: this.cutPlan !== null || this.manualCutAnim !== null,
+      cutProgress: this.cutPlan?.progress ?? this.manualCutAnim?.progress ?? 0,
+      cutHolding: this.cutPlan ? this.cutHolding : Boolean(this.manualCutAnim?.isHolding),
+      cutEnteredFlesh: this.cutPlan
+        ? this.cutHasEnteredFlesh
+        : Boolean(this.manualCutAnim?.hasEnteredFlesh),
       activeBlockCount: this.blocks.length,
       stitchSeamCount: this.stitchSeams.length,
       frankensteinSeamCount: frankSeams,
       hintMessage: this.hintTimer > 0 ? this.hintMessage : null,
       isNewBest: this.isNewBest,
+      spawnBlocked: this.spawnBlocked,
     });
   }
 }

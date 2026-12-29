@@ -150,8 +150,10 @@ test('scoring bonus rewards Frankenstein recycling and tracks best score', () =>
   assert.deepEqual(calculateBestScore(200, 300), { best: 300, isNewBest: false });
 });
 
-import { createRandomMonsterBlock, pickColorForTheme } from './themes';
+import { createRandomMonsterBlock, pickColorForTheme, THEME_ORDER } from './themes';
 import { createRng } from './levelGen';
+import { buildNewCutEdges } from './geometry';
+import { findEmptySpawnSpot, SpawnBounds } from './spawnLayout';
 
 test('theme color locks enforce signature colors for earth, strawberry, and ocean', () => {
   const rng = createRng(42);
@@ -162,10 +164,10 @@ test('theme color locks enforce signature colors for earth, strawberry, and ocea
   }
 });
 
-test('createRandomMonsterBlock spawns valid connected 1..4 cell themed blocks', () => {
+test('createRandomMonsterBlock spawns valid connected 1..4 cell themed blocks across all 40 themes', () => {
   const rng = createRng(12345);
   const seenThemes = new Set<string>();
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 60; i++) {
     const blk = createRandomMonsterBlock(`rand_${i}`, rng);
     assert.ok(blk.cells.length >= 1 && blk.cells.length <= 4);
     assert.equal(blk.cells.length, blk.cellColors.length);
@@ -174,5 +176,111 @@ test('createRandomMonsterBlock spawns valid connected 1..4 cell themed blocks', 
     assert.equal(blk.boardX, null);
     assert.equal(blk.boardY, null);
   }
-  assert.ok(seenThemes.size >= 5);
+  assert.ok(seenThemes.size >= 15);
+  assert.equal(THEME_ORDER.length, 40);
+  for (const themeId of THEME_ORDER) {
+    const blk = createRandomMonsterBlock(`t_${themeId}`, () => 0.35);
+    assert.ok(blk.cells.length >= 1);
+  }
 });
+
+test('findEmptySpawnSpot supports unlimited spawns while space exists and blocks when full', () => {
+  const bounds: SpawnBounds = {
+    minX: 0,
+    maxX: 3.8,
+    minZ: 0,
+    maxZ: 3.8,
+    step: 0.7,
+    boardOriginX: -10,
+    boardOriginZ: -10,
+    boardCols: 2,
+    boardRows: 2,
+    cellSize: 1.0,
+    binX: 10,
+    binZ: 10,
+    binClearance: 0.5,
+    margin: 0.1,
+  };
+  const blocks: MonsterBlock[] = [];
+  let spawned = 0;
+  while (spawned < 40) {
+    const spot = findEmptySpawnSpot([{ x: 0, y: 0 }], blocks, bounds, () => 0.12);
+    if (!spot) break;
+    const b = makeBlock(`sp_${spawned}`, [{ x: 0, y: 0 }], 'mint');
+    b.worldX = spot.x;
+    b.worldY = spot.z;
+    blocks.push(b);
+    spawned++;
+  }
+  assert.ok(spawned >= 4, `expected >= 4 spawned blocks, got ${spawned}`);
+  assert.equal(findEmptySpawnSpot([{ x: 0, y: 0 }], blocks, bounds, () => 0.5), null);
+
+  blocks.pop();
+  const reopened = findEmptySpawnSpot([{ x: 0, y: 0 }], blocks, bounds, () => 0.5);
+  assert.ok(reopened !== null);
+});
+
+test('cutEdges are created on slice, rotated on rotateBlockCW, and sewn closed on mergeBlocks', () => {
+  const originalCells = [{ x: 0, y: 0 }, { x: 1, y: 0 }];
+  const originalColors: MonsterBlock['cellColors'] = ['coral', 'sky'];
+
+  const cellsA = [{ x: 0, y: 0 }];
+  const cutA = buildNewCutEdges(originalCells, originalColors, 0, 0, cellsA, []);
+  assert.equal(cutA.length, 1);
+  assert.equal(cutA[0].side, 'right');
+
+  const blkA: MonsterBlock = {
+    ...makeBlock('a', cellsA, 'coral'),
+    cutEdges: cutA,
+    traumatized: true,
+  };
+  const rotated = rotateBlockCW(blkA);
+  assert.equal(rotated.cutEdges?.length, 1);
+  assert.equal(rotated.cutEdges?.[0].side, 'bottom');
+  assert.equal(rotated.traumatized, true);
+
+  const blkB: MonsterBlock = {
+    ...makeBlock('b', [{ x: 0, y: 0 }], 'sky'),
+    cutEdges: buildNewCutEdges(originalCells, originalColors, 1, 0, [{ x: 0, y: 0 }], []),
+    traumatized: true,
+  };
+  const { merged, isFrankenstein } = mergeBlocks(blkA, blkB, 1, 0, 'merged_ab');
+  assert.equal(isFrankenstein, true);
+  assert.equal(merged.cutEdges?.length ?? 0, 0);
+  assert.equal(merged.traumatized, true);
+});
+
+test('theme and variant are preserved across rotateBlockCW, sliceBlockAlongLine, and mergeBlocks', () => {
+  const patrick: MonsterBlock = {
+    ...makeBlock('pat', [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 2, y: 0 }], 'pink'),
+    theme: 'patrick',
+    variant: 2,
+  };
+  const rotated = rotateBlockCW(patrick);
+  assert.equal(rotated.theme, 'patrick');
+  assert.equal(rotated.variant, 2);
+
+  const parts = sliceBlockAlongLine(patrick, { axis: 'vertical', index: 1 });
+  assert.equal(parts.length, 2);
+  const childA: MonsterBlock = {
+    ...makeBlock('patA', parts[0].cells, parts[0].cellColors[0]),
+    theme: patrick.theme,
+    variant: patrick.variant,
+    cutEdges: buildNewCutEdges(patrick.cells, patrick.cellColors, parts[0].shiftX, parts[0].shiftY, parts[0].cells, []),
+  };
+  const childB: MonsterBlock = {
+    ...makeBlock('patB', parts[1].cells, parts[1].cellColors[0]),
+    theme: patrick.theme,
+    variant: patrick.variant,
+    cutEdges: buildNewCutEdges(patrick.cells, patrick.cellColors, parts[1].shiftX, parts[1].shiftY, parts[1].cells, []),
+  };
+  assert.equal(childA.theme, 'patrick');
+  assert.equal(childB.theme, 'patrick');
+  assert.equal(childA.cutEdges?.length, 1);
+  assert.equal(childB.cutEdges?.length, 1);
+
+  const { merged } = mergeBlocks(childA, childB, 1, 0, 'patM');
+  assert.equal(merged.theme, 'patrick');
+  assert.equal(merged.variant, 2);
+});
+
