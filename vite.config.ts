@@ -25,6 +25,22 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          // GitHub Pages serves this repo from the custom domain root
+          // (hazel.loc.cc) while the workflow builds with
+          // --base=/Monster-block-3d-alpha/, so index.html asks for
+          // /Monster-block-3d-alpha/assets/... Mirror dist/assets there
+          // so those URLs resolve on the custom domain too.
+          const builtAssets = path.resolve(distDir, 'assets');
+          const mirroredAssets = path.resolve(
+            distDir,
+            'Monster-block-3d-alpha/assets',
+          );
+          if (fs.existsSync(builtAssets)) {
+            fs.cpSync(builtAssets, mirroredAssets, {
+              recursive: true,
+              force: true,
+            });
+          }
         },
       },
     ],
